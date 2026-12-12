@@ -1,0 +1,299 @@
+# tests/tcyr/text.tcyr — text in, text out (src/text.cyr): reading HF's vocab.json and
+# merges.txt into akshara's GPT-2 tokenizer, and the greedy KV-cache continuation.
+# Self-contained: a small GPT-2-shaped vocabulary is written to /tmp, and the greedy loop
+# runs on a small random model against a full recompute at every step. The real
+# checkpoint's gate is tests/oracle/text_gate.sh (HF transformers' greedy, id for id).
+include "src/lib.cyr"
+include "lib/assert.cyr"
+
+# ---- a GPT-2-shaped vocabulary on disk ---------------------------------------------
+# Ids 0-255 are the single bytes in GPT-2's order (id i is byte (i + 33) & 255, so "!" is
+# 0), then nine merge results ("he" ... " world"), then "<|endoftext|>": 266 tokens.
+
+var tv_buf = 0;    # the file being written
+var tv_len = 0;
+
+# Append NUL-terminated s.
+fn tv_put(s): i64 {
+    var n = strlen(s);
+    memcpy(tv_buf + tv_len, s, n);
+    tv_len = tv_len + n;
+    return 0;
+}
+
+# Append one byte.
+fn tv_byte(b): i64 { store8(tv_buf + tv_len, b); tv_len = tv_len + 1; return 0; }
+
+# Append code point cp as a JSON string character: \uXXXX above ASCII (vocab.json is
+# ASCII with escapes), \" and \\ escaped, other ASCII as itself.
+fn tv_json_cp(cp): i64 {
+    if (cp >= 128) {
+        var hex = "0123456789abcdef";
+        tv_put("\\u");
+        tv_byte(load8(hex + ((cp >> 12) & 15)));
+        tv_byte(load8(hex + ((cp >> 8) & 15)));
+        tv_byte(load8(hex + ((cp >> 4) & 15)));
+        tv_byte(load8(hex + (cp & 15)));
+        return 0;
+    }
+    if ((cp == 34) || (cp == 92)) { tv_byte(92); }
+    tv_byte(cp);
+    return 0;
+}
+
+# Append code point cp (< 2048) as raw UTF-8 (merges.txt is UTF-8).
+fn tv_utf8_cp(cp): i64 {
+    if (cp < 128) { return tv_byte(cp); }
+    tv_byte(192 | (cp >> 6));
+    tv_byte(128 | (cp & 63));
+    return 0;
+}
+
+# The raw bytes of token id (NUL-terminated scratch), for ids 0-265.
+var tv_raw = 0;
+fn tv_token(id): i64 {
+    if (tv_raw == 0) { tv_raw = alloc(32); }
+    if (id < 256) { store8(tv_raw, (id + 33) & 255); store8(tv_raw + 1, 0); return tv_raw; }
+    if (id == 256) { return "he"; }
+    if (id == 257) { return "ll"; }
+    if (id == 258) { return "hell"; }
+    if (id == 259) { return "hello"; }
+    if (id == 260) { return " w"; }
+    if (id == 261) { return "or"; }
+    if (id == 262) { return " wor"; }
+    if (id == 263) { return " worl"; }
+    if (id == 264) { return " world"; }
+    return "<|endoftext|>";
+}
+
+# Write vocab.json for ids [0, n) in descending id order (placement is by id, not order).
+fn tv_write_vocab(path, n): i64 {
+    tv_len = 0;
+    tv_put("{");
+    var id = n - 1;
+    while (id >= 0) {
+        var raw = tv_token(id);
+        var len = 1;
+        if (id >= 256) { len = strlen(raw); }
+        tv_put("\"");
+        var i = 0;
+        while (i < len) { tv_json_cp(_g2_b2u(load8(raw + i))); i = i + 1; }
+        tv_put("\": ");
+        tv_put(tv_itoa(id));
+        if (id > 0) { tv_put(", "); }
+        id = id - 1;
+    }
+    tv_put("}");
+    return file_write_all(path, tv_buf, tv_len);
+}
+
+# Append raw NUL-terminated s spelled in the stand-ins (raw UTF-8).
+fn tv_spelled(s): i64 {
+    var i = 0;
+    while (load8(s + i) != 0) { tv_utf8_cp(_g2_b2u(load8(s + i))); i = i + 1; }
+    return 0;
+}
+
+# Append the merge line "a b\n".
+fn tv_merge(a, b): i64 { tv_spelled(a); tv_byte(32); tv_spelled(b); tv_byte(10); return 0; }
+
+# Write merges.txt: the #version header, the nine merges (the "h e" line with CRLF), and a
+# trailing empty line.
+fn tv_write_merges(path): i64 {
+    tv_len = 0;
+    tv_put("#version: 0.2\n");
+    tv_spelled("h"); tv_byte(32); tv_spelled("e"); tv_byte(13); tv_byte(10);
+    tv_merge("l", "l");
+    tv_merge("he", "ll");
+    tv_merge("hell", "o");
+    tv_merge(" ", "w");
+    tv_merge("o", "r");
+    tv_merge(" w", "or");
+    tv_merge(" wor", "l");
+    tv_merge(" worl", "d");
+    tv_byte(10);
+    return file_write_all(path, tv_buf, tv_len);
+}
+
+# Write raw text to path.
+fn tv_file(path, s): i64 { return file_write_all(path, s, strlen(s)); }
+
+# v in decimal, as a fresh NUL-terminated string.
+fn tv_itoa(v): i64 {
+    var b = alloc(24);
+    var d = alloc(24);
+    var n = 0;
+    if (v == 0) { store8(b, 48); store8(b + 1, 0); return b; }
+    while (v > 0) { store8(d + n, 48 + (v % 10)); v = v / 10; n = n + 1; }
+    var i = 0;
+    while (i < n) { store8(b + i, load8(d + n - 1 - i)); i = i + 1; }
+    store8(b + n, 0);
+    return b;
+}
+
+# merges.txt line splitting.
+fn test_merge_lines(): i64 {
+    var out = alloc(16 * 8);
+    var t = "#version: 0.2\nh e\r\n\nl l\n";
+    assert_eq(_anuk_merge_lines(t, strlen(t), out, 8), 2, "header and empty line skipped");
+    assert_eq(load64(out + 8), 3, "CRLF stripped: \"h e\"");
+    assert_eq(memeq(load64(out + 16), "l l", 3), 1, "second line");
+    var u = "a b\nc d\n";
+    assert_eq(_anuk_merge_lines(u, strlen(u), out, 8), 2, "no header: every line kept");
+    assert_eq(_anuk_merge_lines(u, strlen(u), out, 1), 0 - 1, "more lines than room");
+    var v = "x y\n#version: 0.2\n";
+    assert_eq(_anuk_merge_lines(v, strlen(v), out, 8), 2, "#version only skipped as the first line");
+    return 0;
+}
+
+# anuk_vocab_load: success, the tokenizer it installs, every refusal.
+fn test_vocab_load(): i64 {
+    tv_buf = alloc(65536);
+    sys_mkdir("/tmp/anuk_text", 448);
+    assert_eq(tv_write_vocab("/tmp/anuk_text/vocab.json", 266) > 0, 1, "vocab.json written");
+    assert_eq(tv_write_merges("/tmp/anuk_text/merges.txt") > 0, 1, "merges.txt written");
+    assert_eq(anuk_vocab_load("/tmp/anuk_text/vocab.json", "/tmp/anuk_text/merges.txt"), 266,
+        "the small table loads through vocab.json + merges.txt");
+    assert_eq(gpt2_tok_nmerges(), 9, "nine merges, the CRLF line included");
+    var ids = alloc(8 * 64);
+    assert_eq(anuk_text_encode("hello world", 11, ids), 2, "hello world: two tokens");
+    assert_eq(load64(ids), 259, "hello");
+    assert_eq(load64(ids + 8), 264, " world");
+    assert_eq(gpt2_tok_id("<|endoftext|>", 13), 265, "<|endoftext|> by its bytes");
+    assert_eq(anuk_gpt2_tok_check(), 0 - 1, "the GPT-2 known-ids check refuses a table that is not GPT-2's");
+
+    # refusals; each leaves the installed table as it was
+    assert_eq(anuk_vocab_load("/tmp/anuk_text/none.json", "/tmp/anuk_text/merges.txt"), 0 - 1, "no vocab.json");
+    tv_file("/tmp/anuk_text/bad.json", "[1, 2]");
+    assert_eq(anuk_vocab_load("/tmp/anuk_text/bad.json", "/tmp/anuk_text/merges.txt"), 0 - 2, "not an object");
+    tv_file("/tmp/anuk_text/bad.json", "{\"a\": \"x\"}");
+    assert_eq(anuk_vocab_load("/tmp/anuk_text/bad.json", "/tmp/anuk_text/merges.txt"), 0 - 2, "a string id");
+    tv_file("/tmp/anuk_text/bad.json", "{\"a\": 1}");
+    assert_eq(anuk_vocab_load("/tmp/anuk_text/bad.json", "/tmp/anuk_text/merges.txt"), 0 - 3, "id 1 of 1 token");
+    tv_file("/tmp/anuk_text/bad.json", "{\"a\": 0, \"b\": 0}");
+    assert_eq(anuk_vocab_load("/tmp/anuk_text/bad.json", "/tmp/anuk_text/merges.txt"), 0 - 3, "id 0 twice");
+    tv_file("/tmp/anuk_text/bad.json", "{\"a\": 0}");
+    assert_eq(anuk_vocab_load("/tmp/anuk_text/bad.json", "/tmp/anuk_text/merges.txt"), 0 - 11,
+        "akshara refuses fewer than 256 tokens (-1 -> -11)");
+    assert_eq(anuk_vocab_load("/tmp/anuk_text/vocab.json", "/tmp/anuk_text/none.txt"), 0 - 4, "no merges.txt");
+    tv_file("/tmp/anuk_text/bad.txt", "#version: 0.2\nzz q\n");
+    assert_eq(anuk_vocab_load("/tmp/anuk_text/vocab.json", "/tmp/anuk_text/bad.txt"), 0 - 15,
+        "akshara refuses a merge of no tokens (-5 -> -15)");
+    assert_eq(gpt2_tok_vocab(), 266, "the refusals kept the installed table");
+    assert_eq(anuk_text_encode("hello world", 11, ids), 2, "and it still encodes");
+    return 0;
+}
+
+# ---- greedy decode on a small random model --------------------------------------------
+
+# Pseudo-random weights (xorshift64, fixed seed): embeddings in [-0.5, 0.5], the blocks in
+# [-0.02, 0.02], the final LayerNorm gain 1 and bias 0. The head is tied to the token
+# embedding, so each step's answer then follows the current token and its position, and a
+# decode that feeds the wrong position changes it. Weights at one scale (the first version
+# used (i * 131 + 7) % 101 everywhere) give a model that answers one id whatever the
+# context, which no context bug can change: test_greedy checks the ids vary.
+fn tg_fill(cfg, p): i64 {
+    var n = ru_params_count(cfg);
+    var C = _cfg_C(cfg);
+    var emb = (_cfg_V(cfg) + _cfg_T(cfg)) * C;
+    var s = 88172645463325252;
+    var i = 0;
+    while (i < n) {
+        s = s ^ (s << 13);
+        s = s ^ (s >> 7);
+        s = s ^ (s << 17);
+        var m = ((s >> 1) % 1001) - 500;
+        var d = 1000;
+        if (i >= emb) { d = 25000; }
+        store64(p + i * 8, f64_div(f64_from(m), f64_from(d)));
+        i = i + 1;
+    }
+    i = 0;
+    while (i < C) {
+        store64(p + (n - 2 * C + i) * 8, f64_from(1));
+        store64(p + (n - C + i) * 8, f64_from(0));
+        i = i + 1;
+    }
+    return 0;
+}
+
+# How many distinct ids out[0, n) holds.
+fn tg_distinct(out, n): i64 {
+    var d = 0;
+    var i = 0;
+    while (i < n) {
+        var seen = 0;
+        var j = 0;
+        while (j < i) { if (load64(out + j * 8) == load64(out + i * 8)) { seen = 1; } j = j + 1; }
+        if (seen == 0) { d = d + 1; }
+        i = i + 1;
+    }
+    return d;
+}
+
+# The greedy continuation recomputed from scratch: at every step the full forward over the
+# whole sequence, argmax of the last row. Returns how many ids it wrote to out.
+fn tg_recompute(cfg, params, ids, np, n_new, out): i64 {
+    var V = _cfg_V(cfg);
+    var T = _cfg_T(cfg);
+    var seq = alloc(8 * (T + 1));
+    var logits = alloc(8 * V * T);
+    var i = 0;
+    while (i < np) { store64(seq + i * 8, load64(ids + i * 8)); i = i + 1; }
+    var n = np;
+    var k = 0;
+    while (k < n_new) {
+        if (ru_model_fwd_n(cfg, params, seq, n, logits, 0) != RU_OK()) { return 0 - 1; }
+        var nxt = ru_argmax(logits + (n - 1) * V * 8, V);
+        store64(out + k * 8, nxt);
+        k = k + 1;
+        if (n >= T) { break; }
+        store64(seq + n * 8, nxt);
+        n = n + 1;
+    }
+    return k;
+}
+
+# anuk_greedy == the from-scratch recompute; stops; refusals.
+fn test_greedy(): i64 {
+    var V = 266; var C = 8; var T = 12; var nh = 2; var NL = 2;
+    var cfg = alloc(64);
+    ru_cfg_init(cfg, V, C, T, nh, nh, NL, 4 * C, 1);
+    var params = alloc(8 * ru_params_count(cfg));
+    tg_fill(cfg, params);
+    var ids = alloc(8 * 16);
+    store64(ids, 259); store64(ids + 8, 7); store64(ids + 16, 120);
+    var a = alloc(8 * 16);
+    var b = alloc(8 * 16);
+    assert_eq(anuk_greedy(cfg, params, ids, 3, 6, 0 - 1, a, 0), 6, "six ids from a three-id prompt");
+    assert_eq(tg_recompute(cfg, params, ids, 3, 6, b), 6, "the recompute makes six");
+    assert_eq(memeq(a, b, 48), 1, "KV-cache greedy == full recompute at every step");
+    assert_eq(tg_distinct(a, 6) >= 3, 1, "the model's answer depends on context (at least 3 distinct ids)");
+    var first = load64(a);
+    assert_eq(anuk_greedy(cfg, params, ids, 3, 6, first, a, 0), 1, "stops after the eot id, and keeps it");
+    assert_eq(load64(a), first, "the eot id is the one returned");
+    # the context: a 10-id prompt at T = 12 feeds positions 10 and 11, so 3 ids come out
+    var i = 0;
+    while (i < 10) { store64(ids + i * 8, (i * 37) % V); i = i + 1; }
+    assert_eq(anuk_greedy(cfg, params, ids, 10, 9, 0 - 1, a, 0), 3, "stops when the context is full");
+    assert_eq(tg_recompute(cfg, params, ids, 10, 3, b), 3, "recompute to the same point");
+    assert_eq(memeq(a, b, 24), 1, "and the same ids");
+    assert_eq(anuk_greedy(cfg, params, ids, 0, 3, 0 - 1, a, 0), RU_ERR_ARG(), "an empty prompt");
+    assert_eq(anuk_greedy(cfg, params, ids, T + 1, 3, 0 - 1, a, 0), RU_ERR_ARG(), "a prompt past the context");
+    assert_eq(anuk_greedy(cfg, params, ids, 3, 0 - 1, 0 - 1, a, 0), RU_ERR_ARG(), "a negative count");
+    assert_eq(anuk_greedy(cfg, params, ids, 3, 0, 0 - 1, a, 0), 0, "zero new ids");
+    store64(ids + 8, V);
+    assert_eq(anuk_greedy(cfg, params, ids, 3, 2, 0 - 1, a, 0), RU_ERR_TOKEN(), "an id past the vocabulary");
+    return 0;
+}
+
+fn main(): i64 {
+    alloc_init();
+    test_merge_lines();
+    test_vocab_load();
+    test_greedy();
+    return assert_summary();
+}
+
+var exit_code = main();
+sys_exit(exit_code);

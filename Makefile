@@ -4,6 +4,8 @@
 #   make test    — CPU test suites (tests/tcyr/*.tcyr)
 #   make lint / fmt-check / vet / doc  — quality gates (doc: every public fn documented)
 #   make bench   — import hot-path benchmarks (tests/anukulana.bcyr; docs/benchmarks.md)
+#   make text-gate — gpt2-text vs HF transformers' greedy GPT-2, id for id (needs the
+#                    checkpoint with vocab.json + merges.txt beside it)
 #   make clean   — scrub build/
 
 CYRIUS ?= cyrius
@@ -31,6 +33,12 @@ GPT2_MODEL ?= $(HOME)/models/gpt2/model.safetensors
 .PHONY: fidelity
 fidelity: build
 	./build/anukulana gpt2-oracle $(GPT2_MODEL) tests/fixtures/gpt2_oracle_v1.bin
+
+# Text in, text out: `gpt2-text` must reproduce HF transformers' greedy continuations of
+# the fixture's prompts id for id. Needs vocab.json + merges.txt beside $(GPT2_MODEL).
+.PHONY: text-gate
+text-gate: build
+	tests/oracle/text_gate.sh build/anukulana $(GPT2_MODEL)
 
 .PHONY: lint
 lint:

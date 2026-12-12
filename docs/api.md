@@ -21,6 +21,7 @@
 | `gpt2-gguf <model.gguf>` *(1.1.0)* | import via the **GGUF door** (llama.cpp format), run the forward, cross-check batch == KV-cache decode (bit-identical) |
 | `convert <model.{safetensors,gguf}> <out.tula> [--sk <operator.sk>]` *(1.5.0)* | write the model as a **signed tula file at its source precision** (F64/F32/F16/BF16, HF GPT-2 names and shapes; GGUF weights transposed back), with metadata and provenance, then reload it and require its packed params **bit-identical** to a direct import. Without `--sk` it signs with the demo key (integrity only). Safetensors heads come from `config.json`'s `n_head` beside the model, else 12 |
 | `gpt2-load <model.tula> [--pk <key file>]` *(1.5.0)* | import a converted file (signature verified; without `--pk`, against the demo key) and run the batch == KV-cache decode check |
+| `gpt2-text <model.{safetensors,gguf}> <prompt> [--n <count>] [--vocab <dir>] [--ids]` *(1.6.2)* | **text in, text out**: load GPT-2's tokenizer from HF's `vocab.json` + `merges.txt` (in `--vocab <dir>`, else beside the model) through akshara's GPT-2 profile, require its known ids (`Hello` 15496, ` world` 995, `,` 11, ` the` 262, `<\|endoftext\|>` 50256), import the model (GGUF by magic, else safetensors), and continue the prompt greedily through the KV-cache decode for up to `--n` tokens (default 20, at most 1,024), stopping at `<\|endoftext\|>` or a full context. The text goes to stdout as it is generated; the counts and ms per token to stderr; `--ids` adds `ids: <prompt ids> \| <generated ids>` to stderr. Greedy only. `make text-gate` requires HF transformers' greedy continuations of `tests/fixtures/gpt2_text_v1.tsv`'s prompts, id for id |
 | `gpt2-cross <model.safetensors> <model.gguf>` *(1.1.0)* | the **cross-format gate**: the same checkpoint through both foreign parsers must produce bit-identical packed params AND logits |
 | `gpt2-qgguf <reference> <quantized.gguf>` *(1.6.0)* | a **llama.cpp-quantized GPT-2** (Q4_0 / Q4_1 / Q5_0 / Q5_1 / Q8_0; *(1.6.1)* the K-quants, e.g. `Q4_K_M`) against the unquantized import of the same checkpoint (HF safetensors, heads from a `config.json` beside it, or an F32 / F16 GGUF). Gates: same config, at least one block-typed tensor, NaN-free, batch == decode bit-identical, weights closer to the reference than zero is (relative RMS error < 1). Reported: the tensor types, the params that differ bit for bit *(1.6.1)*, the weight error (max, relative RMS), the logit drift and the argmax agreement over 8 positions. *(1.6.1)* `--fixture <fixture.bin>` adds the agreement with HF's argmax over the HF-oracle fixture's positions (48 for `tests/fixtures/gpt2_oracle_v1.bin`), for the file and for the reference |
 
@@ -174,6 +175,23 @@ direct import. `anuk_hf_n_head(text, fallback)`
 `GSRC_ST()` / `GSRC_TULA()` and `anuk_tula_read_f64_range(r, e, start, n, dst)` (in
 `src/gpt2.cyr`). Loading verifies the whole file's signature every time: about 27 s
 for GPT-2 small (~500 MB) at sigil's current SHA-512 speed.
+
+### Text — `src/text.cyr` (added 1.6.2)
+Tokenizing is akshara's: anukulana consumes its pretrained-GPT-2 profile
+(`dist/akshara-gpt2.cyr`, akshara 1.3.2; its `gpt2_tok_*` calls).
+`anuk_vocab_load(vocab_path, merges_path)` → vocabulary size | -1 (vocab.json unreadable
+or over `ANUK_VOCAB_FILE_MAX()`, 64 MiB) | -2 (not a JSON object of string → integer) |
+-3 (ids not 0..n-1, each once) | -4 (merges.txt unreadable, or more lines than akshara
+takes) | -10 + r (akshara's `gpt2_tok_load` refused with r, so -11..-17). merges.txt's
+`#version` first line, empty lines and `\r\n` endings are handled. A refusal leaves the
+installed tokenizer as it was.
+`anuk_text_encode(text, len, out)` → ids written | akshara's encode error | -3 (no
+scratch). `anuk_gpt2_tok_check()` → 0 | -1: the installed tokenizer gives GPT-2's known
+ids. `anuk_greedy(cfg, params, ids, n_prompt, n_new, eot, out, emit)` → ids generated |
+`RU_ERR_*` — feeds the prompt through `ru_model_fwd_row_s`, then takes the argmax of the
+last logits up to `n_new` times, stopping after `eot` (-1 for none) or when the next
+position would pass the context; `emit = 1` writes each id's bytes to stdout (not `eot`'s).
+Equal to recomputing the full forward at every step (`tests/tcyr/text.tcyr`).
 
 ### Inspection — `src/inspect.cyr`
 `anuk_inspect(path)` → tensor count | -1 · `anuk_enumerate(r)` · `anuk_verify(r,

@@ -6,6 +6,53 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-12
+
+Text in, text out. `gpt2-text` continues a text prompt with GPT-2's own tokenizer (akshara
+1.3.2, newly wired) and reproduces HF transformers' greedy continuations id for id. It is
+additive: one new command and one new module. Every existing command, gate and frozen surface
+is unchanged, and `make fidelity` and `gpt2` give the same results on the new build. Also
+in this release: the cross-repo requests filed on 2026-11-09 (Docs, below).
+
+### Added
+
+- **Text in, text out: `gpt2-text <model> <prompt> [--n <count>] [--vocab <dir>] [--ids]`.**
+  GPT-2's own tokenizer encodes the prompt and the imported model continues it greedily
+  through rupantara's KV-cache decode. The text streams to stdout as it is generated.
+  - **Tokenizer.** It comes from akshara 1.3.2's pretrained-GPT-2 profile, now wired as
+    `[deps.akshara]` (`dist/akshara-gpt2.cyr` only, plus the stdlib `unicode` leaf).
+    `src/text.cyr` reads HF's `vocab.json` (bayan's JSON) and `merges.txt` into it.
+  - **Example:** "Hello, my name is" continues " John. I'm a writer, and I'm a writer.
+    I'm a writer. I'm" — 66 ms per token on GPT-2 small, 2.8 s for the whole run
+    including the import.
+  - **Self-check.** Each run first requires the tokenizer's known GPT-2 ids: `Hello`
+    15496, ` world` 995, `,` 11, ` the` 262, `<|endoftext|>` 50256.
+  - **The new gate: HF transformers' greedy GPT-2, id for id.**
+    `tests/oracle/gen_text_fixture.py` (a disposable venv) writes
+    `tests/fixtures/gpt2_text_v1.tsv`: four prompts, prose, a fact, a novel and code
+    with indentation. Each has HF's 20-token greedy continuation, computed in float32
+    and float64, which agree. `make text-gate` (`tests/oracle/text_gate.sh`) requires
+    `gpt2-text --ids` to reproduce every id.
+    - All four pass through the safetensors door and the GGUF door.
+    - The smallest top-2 logit margin on any step is 0.0072, well above the forward's
+      measured error (maxrel 1.049e-6).
+    - The gate fails on a fixture with one id changed.
+    - `realweights.yml` fetches `vocab.json` and `merges.txt` at the pinned revision,
+      sha256-checked, and runs it.
+  - **Tests.** `tests/tcyr/text.tcyr` has 39 assertions; the suite is 652 → **691**,
+    also run under `--bounds` and qemu aarch64.
+    - It covers merges.txt line handling and every `anuk_vocab_load` code on a
+      GPT-2-shaped vocabulary written to `/tmp` (JSON `\u` escapes, ids written out of
+      order, a CRLF line).
+    - It checks the greedy loop against a full forward recompute at every step, on a
+      small random model whose answers depend on token and position.
+    - Mutation: 4/4 loop bugs caught: a wrong decode position, a skipped prompt id, no
+      context stop, no `<|endoftext|>` stop. The first version's model answered the
+      same id in every context and missed the wrong position, so the test now asserts
+      at least three distinct ids.
+  - **Unchanged:** `make fidelity` (maxrel 1.049e-6) and `gpt2` (batch == decode
+    bit-identical) on the new build.
+
 ### Docs
 
 - **The requests to other repos are filed**, each as an open issue in that repo's

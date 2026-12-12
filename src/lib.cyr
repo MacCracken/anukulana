@@ -50,6 +50,7 @@ include "lib/tula.cyr"
 include "lib/tyche.cyr"      # transitive rosnet dep, resolved in lib/ — rng_normal for t_randn (LoRA A-init)
 include "lib/rosnet.cyr"
 include "lib/rupantara.cyr"
+include "lib/akshara-gpt2.cyr"   # GPT-2's pretrained tokenizer (akshara 1.3.2's gpt2 profile; needs unicode)
 
 # ================================================================
 # anukulana domain modules — flat, dependency order.
@@ -68,3 +69,4 @@ include "src/tula_demo.cyr"     # M4 tail: gpt2-tula — the full save/load roun
 include "src/gguf.cyr"          # post-1.0: sovereign GGUF v2/v3 parser (2nd foreign source)
 include "src/gpt2_gguf.cyr"     # post-1.0: GPT-2-from-GGUF mapping (blk.N.*, transpose-back)
 include "src/convert.cyr"       # 1.5.0: convert at source precision + load from the tula copy
+include "src/text.cyr"          # text in, text out: GPT-2's tokenizer (akshara) + greedy decode

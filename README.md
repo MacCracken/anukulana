@@ -15,7 +15,7 @@ them: the weight **format** is `tula`; the transformer **forward** is `rupantara
 
 ## Status
 
-**1.6.1 — STABLE: the Type-3 reference, frozen at 1.0.0 + the GGUF door** ([`docs/api.md`](docs/api.md) +
+**1.6.2 — STABLE: the Type-3 reference, frozen at 1.0.0 + the GGUF door + text in, text out** ([`docs/api.md`](docs/api.md) +
 [`STABILITY.md`](STABILITY.md); parsers fuzz-gated, audited —
 [`SECURITY.md`](SECURITY.md) and the 2026-11-09 P(-1) sweep,
 [`docs/audit/2026-11-09-audit.md`](docs/audit/2026-11-09-audit.md); benchmarks captured). The charter (import → run →
@@ -37,7 +37,9 @@ the second foreign door, and `gpt2-cross` proves **both doors bit-identical**
 (123.6M packed params / 402k logits, 0 diffs). The GGUF door now reads llama.cpp's
 quantized files: the legacy block types (Q4_0, Q4_1, Q5_0, Q5_1, Q8_0; 1.6.0) and the
 K-quants (Q2_K … Q6_K, so `Q4_K_M` and the other standard mixes; 1.6.1),
-each exactly as ggml dequantizes it; `gpt2-qgguf` reports the drift. The TinyLlama-class
+each exactly as ggml dequantizes it; `gpt2-qgguf` reports the drift. *1.6.2:* `gpt2-text`
+takes a text prompt and continues it greedily — GPT-2's tokenizer through akshara,
+HF transformers' greedy continuations reproduced id for id (`make text-gate`). The TinyLlama-class
 (llama-architecture) mapping is the next lane; see
 [`docs/development/roadmap.md`](docs/development/roadmap.md). The Cyrius pin and
 the dependency tags are in [`cyrius.cyml`](cyrius.cyml); the CHANGELOG records
@@ -65,8 +67,8 @@ exactly, logits within fp32 rounding. See the CHANGELOG (0.3.0); what's next is 
 
 Gap #1's importer. See the AGNOS planning docs `type3-weight-import.md` +
 `software-port-path.md`. Depends on `tula` (the weight format), `rupantara` (the
-forward), `rosnet` (tensors) and `sigil` (Ed25519); `akshara` (the tokenizer) is
-not wired yet.
+forward), `rosnet` (tensors), `sigil` (Ed25519) and `akshara` (the tokenizer: its
+pretrained-GPT-2 profile, for `gpt2-text`).
 
 ## License
 

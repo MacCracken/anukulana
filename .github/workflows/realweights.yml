@@ -14,6 +14,10 @@ name: Real weights
 # Since 1.5.0 it also runs `convert` (safetensors door) and `gpt2-load`; the
 # convert step's reload must be bit-identical to the direct import.
 #
+# Text in, text out: it fetches GPT-2's vocab.json and merges.txt (same revision,
+# sha256-checked) beside the checkpoint and runs tests/oracle/text_gate.sh, which
+# requires `gpt2-text` to reproduce HF transformers' greedy continuations id for id.
+#
 # Since 1.6.1 the `gguf` job runs the GGUF door's gates: `gpt2-gguf`, `gpt2-cross`,
 # `gpt2-qgguf` and convert's GGUF door. Their files are made at test time, as they
 # are locally: tests/oracle/gen_gguf.py in a disposable Python venv (llama.cpp's
@@ -37,6 +41,8 @@ jobs:
       GPT2_REPO: openai-community/gpt2
       GPT2_REV: 607a30d783dfa663caf39e06633721c8d4cfcd7e      # main as of 2026-11-09
       GPT2_SHA256: 248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707
+      GPT2_VOCAB_SHA256: 196139668be63f3b5d6574427317ae82f612a97c5d1cdaf36ed2256dbf636783
+      GPT2_MERGES_SHA256: 1ce1664773c50f3e0cc8842619a93edc4624525b728b188a9e0be33b7726adc5
       GPT2_MODEL: ${{ github.workspace }}/models/gpt2/model.safetensors
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -74,6 +80,17 @@ jobs:
           fi
           echo "$GPT2_SHA256  $GPT2_MODEL" | sha256sum -c -
 
+      - name: Fetch the tokenizer, vocab.json + merges.txt (pinned revision, sha256-checked)
+        run: |
+          set -e
+          dir="$(dirname "$GPT2_MODEL")"
+          for f in vocab.json merges.txt; do
+            [ -f "$dir/$f" ] || curl -sSfL --retry 3 -o "$dir/$f" \
+              "https://huggingface.co/$GPT2_REPO/resolve/$GPT2_REV/$f"
+          done
+          echo "$GPT2_VOCAB_SHA256  $dir/vocab.json" | sha256sum -c -
+          echo "$GPT2_MERGES_SHA256  $dir/merges.txt" | sha256sum -c -
+
       - name: Build binary (DCE on)
         run: make build
 
@@ -97,6 +114,9 @@ jobs:
 
       - name: Run from the converted file (batch == KV-cache decode)
         run: ./build/anukulana gpt2-load "$RUNNER_TEMP/gpt2.tula"
+
+      - name: Text in, text out (HF transformers' greedy continuations, id for id)
+        run: make text-gate GPT2_MODEL="$GPT2_MODEL"
 
   gguf:
     name: GGUF door (F32, legacy block types, K-quants)

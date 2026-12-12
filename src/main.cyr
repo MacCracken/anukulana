@@ -33,6 +33,10 @@ fn usage(fd): i64 {
     _u(fd, "  convert <model.{safetensors,gguf}> <out.tula> [--sk <operator.sk>]\n");
     _u(fd, "                                        signed tula copy at source precision (self-checked)\n");
     _u(fd, "  gpt2-load <model.tula> [--pk <key>]   run from a converted file (batch==decode gate)\n");
+    _u(fd, "  gpt2-text <model.{safetensors,gguf}> <prompt> [--n <count>] [--vocab <dir>] [--ids]\n");
+    _u(fd, "                                        greedy continuation of a text prompt (GPT-2's\n");
+    _u(fd, "                                         tokenizer: vocab.json + merges.txt, default:\n");
+    _u(fd, "                                         the model's directory)\n");
     _u(fd, "  (all Type-3 charter commands built)\n");
     return 0;
 }
@@ -420,6 +424,125 @@ fn _anuk_load_run(path, pk_path): i64 {
     return _anuk_run_check("converted tula", cfg, params, 8);
 }
 
+# The directory part of path ("." when it has none), as a new string.
+fn _anuk_dirname(path): i64 {
+    var n = strlen(path);
+    var cut = 0 - 1;
+    var i = 0;
+    while (i < n) {
+        if (load8(path + i) == 47) { cut = i; }
+        i = i + 1;
+    }
+    if (cut < 0) { return "."; }
+    if (cut == 0) { cut = 1; }
+    var d = alloc(cut + 1);
+    memcpy(d, path, cut);
+    store8(d + cut, 0);
+    return d;
+}
+
+# dir + "/" + name, as a new string.
+fn _anuk_join(dir, name): i64 {
+    var a = strlen(dir);
+    var b = strlen(name);
+    var p = alloc(a + b + 2);
+    memcpy(p, dir, a);
+    store8(p + a, 47);
+    memcpy(p + a + 1, name, b);
+    store8(p + a + b + 1, 0);
+    return p;
+}
+
+# A decimal count in [1, 1024] (`--n`), or -1.
+fn _anuk_count(s): i64 {
+    var n = strlen(s);
+    if ((n < 1) || (n > 4)) { return 0 - 1; }
+    var v = 0;
+    var i = 0;
+    while (i < n) {
+        var c = load8(s + i);
+        if ((c < 48) || (c > 57)) { return 0 - 1; }
+        v = v * 10 + (c - 48);
+        i = i + 1;
+    }
+    if ((v < 1) || (v > 1024)) { return 0 - 1; }
+    return v;
+}
+
+# `gpt2-text <model> <prompt> [--n <count>] [--vocab <dir>]` — text in, text out. GPT-2's
+# tokenizer (HF's vocab.json + merges.txt, from `vdir` or else the model's directory) is
+# loaded and checked against its known ids, the model is imported through its door (GGUF
+# by magic, else safetensors), the prompt is encoded and continued greedily through the
+# KV-cache decode for up to n_new tokens (stopping at <|endoftext|>), and the text goes to
+# stdout as it is generated. The counts and the per-token time go to stderr, and with
+# show_ids = 1 a line "ids: <prompt ids> | <generated ids>" too.
+fn _anuk_text_run(model, prompt, n_new, vdir, show_ids): i64 {
+    var dir = vdir;
+    if (dir == 0) { dir = _anuk_dirname(model); }
+    var vr = anuk_vocab_load(_anuk_join(dir, "vocab.json"), _anuk_join(dir, "merges.txt"));
+    if (vr < 0) {
+        _anuk_eput("gpt2-text: cannot load vocab.json + merges.txt from "); _anuk_eput(dir);
+        _anuk_eput(" (code "); _anuk_eput_int(vr); _anuk_eput(")\n");
+        return 1;
+    }
+    if (anuk_gpt2_tok_check() != 0) {
+        _anuk_eput("gpt2-text: "); _anuk_eput(dir); _anuk_eput("'s vocab.json + merges.txt are not GPT-2's\n");
+        return 1;
+    }
+    var head = alloc(16);
+    var hn = file_read_all(model, head, 16);
+    if (hn <= 0) { _anuk_eput("gpt2-text: cannot read "); _anuk_eput(model); _anuk_eput("\n"); return 1; }
+    var cfg = alloc(64);
+    var params = 0;
+    if (streq(_nfs_sniff(head, hn), "gguf") == 1) {
+        params = anuk_ggpt2_import(model, 0, cfg);
+    } else {
+        params = anuk_gpt2_import(model, 12, 0, cfg);
+    }
+    if (params == 0) { _anuk_eput("gpt2-text: import failed (open / infer / pack)\n"); return 1; }
+    if (_cfg_V(cfg) != gpt2_tok_vocab()) {
+        _anuk_eput("gpt2-text: the model's vocabulary is "); _anuk_eput_int(_cfg_V(cfg));
+        _anuk_eput(" tokens, the tokenizer's "); _anuk_eput_int(gpt2_tok_vocab()); _anuk_eput("\n");
+        return 1;
+    }
+    var plen = strlen(prompt);
+    if (plen < 1) { _anuk_eput("gpt2-text: the prompt is empty\n"); return 1; }
+    var ids = alloc(8 * plen + 8);
+    var np = anuk_text_encode(prompt, plen, ids);
+    if (np < 1) { _anuk_eput("gpt2-text: the prompt does not encode\n"); return 1; }
+    if (np > _cfg_T(cfg)) {
+        _anuk_eput("gpt2-text: the prompt is "); _anuk_eput_int(np); _anuk_eput(" tokens; the context is ");
+        _anuk_eput_int(_cfg_T(cfg)); _anuk_eput("\n");
+        return 1;
+    }
+    var eot = gpt2_tok_id("<|endoftext|>", 13);
+    var out = alloc(8 * n_new + 8);
+    sys_write(1, prompt, plen);
+    var t0 = clock_now_ns();
+    var k = anuk_greedy(cfg, params, ids, np, n_new, eot, out, 1);
+    var t1 = clock_now_ns();
+    sys_write(1, "\n", 1);
+    if (k < 0) {
+        _anuk_eput("gpt2-text: the decode refused (rupantara code "); _anuk_eput_int(k); _anuk_eput(")\n");
+        return 1;
+    }
+    _anuk_eput("gpt2-text: "); _anuk_eput_int(np); _anuk_eput(" prompt tokens, ");
+    _anuk_eput_int(k); _anuk_eput(" generated");
+    if ((k > 0) && (load64(out + (k - 1) * 8) == eot)) { _anuk_eput(" (stopped at <|endoftext|>)"); }
+    _anuk_eput(", ");
+    _anuk_eput_int((t1 - t0) / 1000000 / (np + k)); _anuk_eput(" ms per token\n");
+    if (show_ids == 1) {
+        _anuk_eput("ids:");
+        var q = 0;
+        while (q < np) { _anuk_eput(" "); _anuk_eput_int(load64(ids + q * 8)); q = q + 1; }
+        _anuk_eput(" |");
+        q = 0;
+        while (q < k) { _anuk_eput(" "); _anuk_eput_int(load64(out + q * 8)); q = q + 1; }
+        _anuk_eput("\n");
+    }
+    return 0;
+}
+
 # 1 iff the command has at least `n` argv entries; otherwise prints `msg` to
 # stderr and returns 0.
 fn _need(n, msg): i64 {
@@ -540,6 +663,31 @@ fn main(): i64 {
             sk_path = argv(6);
         }
         return anuk_gpt2_tula(argv(2), argv(3), argv(4), sk_path);
+    }
+    if (streq(cmd, "gpt2-text") == 1) {
+        var e2 = "anukulana: gpt2-text needs <model.{safetensors,gguf}> <prompt>";
+        if (argc() < 4) { _anuk_eput(e2); _anuk_eput(" [--n <count>] [--vocab <dir>] [--ids]\n"); return 1; }
+        var tn = 20;
+        var tv = 0;
+        var tids = 0;
+        var ai = 4;
+        while (ai < argc()) {
+            if ((streq(argv(ai), "--n") == 1) && (ai + 1 < argc())) {
+                tn = _anuk_count(argv(ai + 1));
+                if (tn < 0) { _anuk_eput("anukulana: --n needs a count from 1 to 1024\n"); return 2; }
+                ai = ai + 2;
+            } elif ((streq(argv(ai), "--vocab") == 1) && (ai + 1 < argc())) {
+                tv = argv(ai + 1);
+                ai = ai + 2;
+            } elif (streq(argv(ai), "--ids") == 1) {
+                tids = 1;
+                ai = ai + 1;
+            } else {
+                _anuk_eput("anukulana: gpt2-text: unknown option (only --n <count>, --vocab <dir>, --ids)\n");
+                return 2;
+            }
+        }
+        return _anuk_text_run(argv(2), argv(3), tn, tv, tids);
     }
     _anuk_eput("anukulana: unknown command: "); _anuk_eput(cmd); _anuk_eput("\n\n");
     usage(2);

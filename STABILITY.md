@@ -18,7 +18,8 @@ Guarantees for the 1.x line:
 - **Out of freeze:** `_`-prefixed internals; demo training hyperparameters
   (the gates are frozen, the knobs are not); wall-clock numbers in
   `docs/benchmarks.md` (re-captured per toolchain/hardware change).
-- **Consumed-surface pins:** tula (format v1, frozen), rupantara `ru_*`
+- **Consumed-surface pins:** akshara's `gpt2_tok_*` (its 1.x surface, since 1.3.2),
+  tula (format v1, frozen), rupantara `ru_*`
   (parity-proven vs attn11), rosnet 1.x (frozen), sigil Ed25519. Dep-pin bumps
   are patch-level unless a consumed surface breaks (which their own freezes
   forbid in their 1.x lines).

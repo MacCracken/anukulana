@@ -5,7 +5,7 @@
 > **reference binary**: it consumes tula (format), rupantara (forward), rosnet (tensors) and
 > sigil (Ed25519), and does not reinvent them.
 >
-> **Where it stands (1.6.1, 2026-11-09).** The whole charter is built and gated on the real GPT-2
+> **Where it stands (1.6.2, 2026-12-12).** The whole charter is built and gated on the real GPT-2
 > checkpoint: import (safetensors and GGUF, bit-identical across both), run, match HF
 > (`gpt2-oracle`), adapt (LoRA, QLoRA/NF4) and persist (signed tula files). All seven commands were
 > re-proven at the current pin in 1.3.0, and 1.4.0 shipped the tula 1.2–1.6 surface (checked adds,
@@ -16,11 +16,12 @@
 > run length, and all nine real-checkpoint commands pass through it. 1.6.0 and 1.6.1 finished the
 > quantized GGUF door: the legacy block types and the K-quants, each matching ggml's own dequantization
 > on the real GPT-2 (0 params differing), packed Q8_0 in `convert`, and a manual CI job for the GGUF
-> gates. The API froze at 1.0.0.
+> gates. 1.6.2 added text in, text out: `gpt2-text` on akshara 1.3.2's GPT-2 tokenizer, matching
+> HF transformers' greedy continuations id for id. The API froze at 1.0.0.
 >
-> **What is next (after 1.6.1).** 1.6.x is complete. Every dependency is at its latest tag (cyrius
-> 6.7.18; sigil 3.13.15, tula 1.6.1, rosnet 1.4.1, rupantara 0.6.1), and both numbered lines left wait
-> on rupantara:
+> **What is next (after 1.6.2).** 1.6.x is complete. The cyrius pin is 6.7.18 and the dependency
+> tags are sigil 3.13.15, tula 1.6.1, rosnet 1.4.1, rupantara 0.6.1 and akshara 1.3.2. Both numbered
+> lines left wait on rupantara:
 >
 > 1. **1.7.x, onto rupantara 0.7 → 1.0.** It lands as rupantara ships its 0.7.x, which hasn't started.
 > 2. **1.8.x, the llama architecture.** It waits for rupantara's architecture breadth, which rupantara
@@ -123,8 +124,9 @@ missing is the forward and the mapping.
   sidecar; anukulana follows it.
 - **Text in, text out also gives quantization a real drift measure.** `gpt2-qgguf --fixture`
   measures argmax agreement over 48 positions, but they are integer patterns, and 38 of them have a
-  top-2 margin under 1 logit. Text prompts would measure the drift properly (see the akshara item
-  below).
+  top-2 margin under 1 logit. Text prompts would measure the drift properly; they exist now
+  (`gpt2-text`, 1.6.2), so this is unblocked: run `gpt2-qgguf`'s drift over the text-gate
+  fixture's prompts.
 
 - **The head-adapter training step: about 30 ms, 24 s for 800 steps** (1.3.0 profile, T=8, C=768,
   V=50257, r=8), so it is now most of `gpt2-lora` (26.6 s), `gpt2-qlora` and `gpt2-tula`. It is about
@@ -141,18 +143,6 @@ missing is the forward and the mapping.
 
   (NF4 quantization, the 1.0 hot spot at about 25 s, is now about 4.7 s in tula 1.6.1's codec: no
   longer the bottleneck.)
-- **Text in, text out — gated on akshara.** A prompt → greedy-continuation command. It stays greedy:
-  the sampler zoo is the Type-2 reference's, per rupantara's scope.
-  - **What akshara can't do yet** (1.3.1): it learns its own byte-level BPE from a corpus, at most 512
-    merges in process-global state, and it cannot load a pretrained vocabulary.
-  - **What GPT-2 needs:** its 50,000 merges over 50,257 tokens, the byte-to-unicode mapping and the
-    pre-tokenizer split.
-  - **Where the vocabulary is:** HF ships `vocab.json` and `merges.txt` beside the safetensors (not
-    staged in `~/models/gpt2` yet). llama.cpp's GGUF carries them as `tokenizer.ggml.tokens` and
-    `.merges`, though `gen_gguf.py` doesn't write them today.
-  - **The ask:** akshara adds a pretrained-vocabulary mode (tokenizing is akshara's, per ADR 0001).
-    Filed: `akshara/docs/development/issues/2026-11-09-anukulana-gpt2-pretrained-vocabulary.md`.
-    anukulana then adds the command.
 - **Per-layer LoRA adapters** — consumes attn11's backward chain (see Standing decisions).
 - **A packed quantized forward** (dequantize inside the matmul). Needs quantized linears in rosnet;
   until then quantized weights widen at load.
@@ -191,12 +181,11 @@ additive path. Nothing here is scheduled.
 ## Gates / relations
 
 - **Dependencies** (all released; tags in `cyrius.cyml`): tula · rupantara · rosnet · sigil ·
-  stdlib bayan / math / ganita. akshara is not wired yet (1.x.x).
+  akshara (its GPT-2 profile, for `gpt2-text`) · stdlib bayan / math / ganita / unicode.
 - **Upstream gates on this plan:**
   - rupantara 0.7 / 0.8 / 1.0 (1.7.x);
   - rupantara's architecture breadth, after its 1.0 (1.8.x);
   - tula 1.8 int4 (1.x.x, the 4-bit half of `convert`);
-  - akshara, a pretrained vocabulary (1.x.x, text in, text out);
   - rosnet, quantized linears (1.x.x).
 
   Larger models will want rosnet's mabda GPU profile (deferred).
@@ -207,7 +196,7 @@ additive path. Nothing here is scheduled.
   - Met: tula's two asks. The real-weights gate runs in CI (`realweights.yml`, 1.3.0, green on
     GitHub), and its 1.2–1.6 calls are adopted (1.4.0).
 - **Requests anukulana filed with other repos** (2026-11-09, the maintainer's go), each in that
-  repo's `docs/development/issues/` and each open:
+  repo's `docs/development/issues/`, open unless marked:
   - **sigil:** `2026-11-09-anukulana-sha512-throughput-bounds-big-file-signing.md`. SHA-512 at
     about 19 MB/s, with the `convert` and `gpt2-load` numbers (1.x.x).
   - **rupantara:** `2026-11-09-anukulana-softmax-exp-cost.md`. `ru_softmax_fwd` over GPT-2's
@@ -215,8 +204,8 @@ additive path. Nothing here is scheduled.
     cyrius builtin, not ganita's, so nothing was filed with ganita.
   - **rupantara:** `2026-11-09-anukulana-uses-29-layout-helpers.md`. The 29 helpers, and what
     anukulana needs from the config growth path (1.7.x).
-  - **akshara:** `2026-11-09-anukulana-gpt2-pretrained-vocabulary.md`. A pretrained-vocabulary
-    mode for GPT-2 (1.x.x, text in, text out).
+  - **akshara:** `2026-11-09-anukulana-gpt2-pretrained-vocabulary.md`. **Resolved** in akshara
+    1.3.2 (2026-12-12) and wired here as `gpt2-text` (1.6.2).
   - **tula:** `2026-11-09-anukulana-per-block-int8-scale-sidecar.md`. The INT8 + F16 `.scale`
     convention in use since 1.6.1, and what anukulana would want from the 1.8 int4 ADR. tula had
     no issues folder; this filing starts one.

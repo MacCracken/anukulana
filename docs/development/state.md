@@ -1,9 +1,16 @@
 # anukulana — Current State
 
-> **Last refresh**: 2026-11-09 (1.6.1) | **Cadence**: every release.
+> **Last refresh**: 2026-12-12 (1.6.2) | **Cadence**: every release.
 > `CLAUDE.md` is preferences/process; this file is volatile state.
 
 ## Version
+
+**1.6.2 — 2026-12-12 (text in, text out).** `gpt2-text` continues a text prompt greedily
+with GPT-2's own tokenizer (akshara 1.3.2's GPT-2 profile, wired as `[deps.akshara]`), and
+reproduces HF transformers' greedy continuations id for id (`make text-gate`, four prompts,
+both doors). Suite **691** (`tests/tcyr/text.tcyr`, 39). The tokenizer files (`vocab.json`,
+`merges.txt`) are staged beside the checkpoint in `~/models/gpt2`; `realweights.yml` fetches
+them pinned and sha256-checked.
 
 **1.6.1 — 2026-11-09 (the K-quants; packed Q8_0; the GGUF door in CI).**
 - **What changed:** the GGUF door reads Q2_K, Q3_K, Q4_K, Q5_K and Q6_K, so llama.cpp's standard
