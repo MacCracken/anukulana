@@ -5,7 +5,7 @@
 > **reference binary**: it consumes tula (format), rupantara (forward), rosnet (tensors) and
 > sigil (Ed25519), and does not reinvent them.
 >
-> **Where it stands (1.9.0, 2026-12-15).** The whole charter is built and gated on the real GPT-2
+> **Where it stands (1.10.0, 2026-12-16).** The whole charter is built and gated on the real GPT-2
 > checkpoint: import (safetensors and GGUF, bit-identical across both), run, match HF
 > (`gpt2-oracle`), adapt (LoRA, QLoRA/NF4) and persist (signed tula files). All seven commands were
 > re-proven at the current pin in 1.3.0, and 1.4.0 shipped the tula 1.2–1.6 surface (checked adds,
@@ -23,10 +23,11 @@
 > GGUF, LoRA/QLoRA over llama and persistence, and 1.8.2 text in, text out for llama through
 > SmolLM2's own tokenizer (see 1.8.x below). 1.8.3 catches the dependencies up (tula 1.13.0, sigil
 > 3.14.6): every output unchanged, signed files 2.6–3.8× faster. 1.9.0 keeps Q4_0 and Q4_1 packed
-> in `convert` (tula's INT4 / UINT4): a Q4_0 GPT-2 is a 73.1 MB file, not 497.8 MB. The API froze
-> at 1.0.0.
+> in `convert` (tula's INT4 / UINT4): a Q4_0 GPT-2 is a 73.1 MB file, not 497.8 MB. 1.10.0 measures
+> quantization drift on real text (`qgguf --text`): a token flips almost only where the unquantized
+> model was already unsure. The API froze at 1.0.0.
 >
-> **What is next (after 1.9.0).** The cyrius pin is 6.7.18 and the dependency tags are sigil
+> **What is next (after 1.10.0).** The cyrius pin is 6.7.18 and the dependency tags are sigil
 > **3.14.6** and tula **1.13.0** (both since 1.8.3, the dependency catch-up), rosnet 1.4.1,
 > rupantara **0.7.1** (since 1.7.0) and akshara **1.3.3** (since 1.8.2; `llama-text` needs it).
 > sigil 3.14.7 needs cyrius 6.7.21, so it moves with the pin. rupantara 0.7.x
@@ -213,13 +214,40 @@ has INT4 (ADR 0011) and UINT4 with a `.min` sidecar (ADR 0015), which answer anu
 | P4.d ✅ 1.9.0 | Real weights: GPT-2's and SmolLM2's Q4_0 and Q4_1 converted, each reload bit-identical to its GGUF import; file sizes and convert / load times; `make` and CI coverage |
 | P4.e ✅ 1.9.0 | Docs: `api.md`'s convert section, CHANGELOG, benchmarks, registries |
 
-## 1.x.x — later (unscheduled, demand-gated)
+## Quantization drift on text (1.10.0)
 
-- **Text in, text out also gives quantization a real drift measure.** `gpt2-qgguf --fixture`
-  measures argmax agreement over 48 positions, but they are integer patterns, and 38 of them have a
-  top-2 margin under 1 logit. Text prompts would measure the drift properly; they exist now
-  (`gpt2-text`, 1.6.2), so this is unblocked: run `gpt2-qgguf`'s drift over the text-gate
-  fixture's prompts.
+**Why.** `gpt2-qgguf --fixture` measures argmax agreement over 48 positions, but they are integer
+patterns, and 38 of them have a top-2 margin under 1 logit, so a near-tie decides most of them.
+The text fixtures (`gpt2_text_v1.tsv`, `llama_text_v1.tsv`) are real prompts with HF's greedy
+continuations, which the unquantized imports reproduce id for id. It is also the first experiment
+of the landscape review's "knowing when it does not know" direction: are a quantized model's
+disagreements concentrated where the reference itself is unsure?
+
+**Governing decisions:**
+- **Ids only.** A fixture line gives a prompt's ids and its continuation's ids, so no tokenizer
+  runs. Its sequence is the prompt plus the continuation.
+- **The reference must reproduce the fixture first.** Its argmax at every continuation position
+  must be the fixture's next id; otherwise the fixture is not this model's, and the run is refused.
+- **Teacher-forced, per position** (each continuation token, predicted from the reference
+  sequence):
+  - top-1 agreement of the quantized model with the reference;
+  - KL(reference ‖ quantized) of the next-token distributions, in nats, softmax in f64;
+  - agreement bucketed by the reference's own top-2 margin: under 0.5, 0.5 to 2, and 2 logits
+    or more.
+- **Free-running:** the quantized model's own greedy continuation from the prompt, as many tokens
+  as the fixture's. Reported: the matching prefix per prompt, and how many prompts match in full.
+- **Reported, not gated**, like the rest of `qgguf`'s drift. Only the fixture check refuses.
+
+**Bites:**
+
+| Bite | Content |
+|---|---|
+| QT.a ✅ 1.10.0 | The fixture reader (`anuk_text_fixture`) and the measure (`anuk_text_drift`), unit-tested on small random models: identical models agree everywhere with KL 0, a perturbed one does not, a fixture its reference does not reproduce is refused, malformed lines are refused |
+| QT.b ✅ 1.10.0 | `--text <fixture.tsv>` on `gpt2-qgguf` and `llama-qgguf`, beside `--fixture` |
+| QT.c ✅ 1.10.0 | Real weights: every quantized GPT-2 and SmolLM2 file over its text fixture; the table |
+| QT.d ✅ 1.10.0 | `make` and CI, and the docs: `api.md`, CHANGELOG, benchmarks, the landscape review's §8 |
+
+## 1.x.x — later (unscheduled, demand-gated)
 
 - **The head-adapter training step: about 30 ms, 24 s for 800 steps** (1.3.0 profile, T=8, C=768,
   V=50257, r=8), so it is now most of `gpt2-lora` (26.6 s), `gpt2-qlora` and `gpt2-tula`. It is about

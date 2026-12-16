@@ -59,6 +59,32 @@ rosnet 1.4.1, rupantara 0.5.3). Every gate passed in both captures.
 Fidelity at 1.3.0: argmax exact at all 48 positions, worst last-row maxrel **1.049e-6** (1.0: 1.05e-6), so
 the GELU `tanh` change at cyrius 6.6.13 (up to 2 ulp) did not move the gate.
 
+## Quantization drift on text (1.10.0, 2026-12-16)
+
+`gpt2-qgguf --text` / `llama-qgguf --text` over each model's text fixture, against its
+safetensors reference (teacher-forced top-1 and mean KL; free-running tokens before the first
+divergence):
+
+| File | GPT-2: top-1 / 80 | mean KL (nats) | free-running | SmolLM2: top-1 / 120 | mean KL | free-running |
+|---|---:|---:|---:|---:|---:|---:|
+| Q8_0 | 74 | 0.0085 | 46 | 119 | 0.0009 | 112 |
+| Q6_K | 73 | 0.0430 | 39 | 118 | 0.0045 | 108 |
+| Q5_K_M | 71 | 0.0440 | 36 | 114 | 0.0156 | 70 |
+| Q5_1 | 57 | 0.4562 | 21 | 113 | 0.0266 | 73 |
+| Q5_0 | 50 | 0.5943 | 22 | 111 | 0.0332 | 70 |
+| Q4_K_M | 72 | 0.0787 | 33 | 113 | 0.0284 | 60 |
+| Q4_1 | 42 | 1.6041 | 21 | 103 | 0.1618 | 37 |
+| Q4_0 | 45 | 2.1478 | 24 | 107 | 0.1327 | 47 |
+| Q3_K_M | 70 | 0.1069 | 31 | 104 | 0.1478 | 48 |
+| Q2_K | 69 | 0.3762 | 34 | 101 | 0.2543 | 47 |
+
+Agreement by the reference's own top-2 margin, over all ten files:
+
+| Reference's top-2 margin | < 0.5 | 0.5 to 2 | ≥ 2 |
+|---|---:|---:|---:|
+| GPT-2, all ten files | 45 % (63 / 140) | 77 % (286 / 370) | 94 % (274 / 290) |
+| SmolLM2, all ten files | 69 % (144 / 210) | 92 % (331 / 360) | **100 %** (628 / 630) |
+
 ## Packed 4-bit `convert` (1.9.0, 2026-12-15)
 
 `convert` keeps Q4_0 and Q4_1 packed (INT4 / UINT4 plus F16 sidecars), where 1.8.3 wrote them as

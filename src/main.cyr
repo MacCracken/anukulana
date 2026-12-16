@@ -28,7 +28,7 @@ fn usage(fd): i64 {
     _u(fd, "                                         — e.g. ifran's ~/.ifran/operator.sk)\n");
     _u(fd, "  gpt2-gguf <model.gguf>                import via GGUF + run (batch==decode gate)\n");
     _u(fd, "  gpt2-cross <model.safetensors> <model.gguf>   cross-format bit-identity gate\n");
-    _u(fd, "  gpt2-qgguf <reference> <quantized.gguf> [--fixture <fixture.bin>]\n");
+    _u(fd, "  gpt2-qgguf <reference> <quantized.gguf> [--fixture <fixture.bin>] [--text <fixture.tsv>]\n");
     _u(fd, "                                        quantized GGUF: batch==decode gate + drift report\n");
     _u(fd, "  convert <model.{safetensors,gguf}> <out.tula> [--sk <operator.sk>]\n");
     _u(fd, "                                        signed tula copy at source precision (self-checked)\n");
@@ -39,7 +39,7 @@ fn usage(fd): i64 {
     _u(fd, "  llama-load <model.tula> [--pk <key>]  run a converted llama file (batch==decode gate)\n");
     _u(fd, "  llama-lora <model.{safetensors,gguf}> LoRA head-adapter fine-tune over a frozen llama\n");
     _u(fd, "  llama-qlora <model.{safetensors,gguf}> QLoRA: adapter over the NF4-quantized llama base\n");
-    _u(fd, "  llama-qgguf <reference> <quantized.gguf> [--fixture <fixture.bin>]\n");
+    _u(fd, "  llama-qgguf <reference> <quantized.gguf> [--fixture <fixture.bin>] [--text <fixture.tsv>]\n");
     _u(fd, "                                        quantized llama GGUF: batch==decode gate + drift report\n");
     _u(fd, "  llama-oracle <model.safetensors> <fixture.bin> [--f64]\n");
     _u(fd, "                                        llama HF-fidelity gate (--f64: the all-float64 fixture)\n");
@@ -51,6 +51,39 @@ fn usage(fd): i64 {
     _u(fd, "                                        greedy continuation through SmolLM2's tokenizer\n");
     _u(fd, "                                         (tokenizer.json; digits split one by one)\n");
     _u(fd, "  (all Type-3 charter commands built)\n");
+    return 0;
+}
+
+# `--text` (quantization drift on text): run anuk_text_drift over the fixture at path and report
+# it under nm ("gpt2-qgguf"). Returns 0, or 1 with the reason on stderr.
+fn _anuk_text_report(nm, path, cfgR, pR, cfgQ, pQ): i64 {
+    var cap = 256;
+    var recs = alloc(24 * cap);
+    var nt = anuk_text_fixture(path, recs, cap);
+    if (nt < 1) { _anuk_eput(nm); _anuk_eput(": --text: unreadable, malformed or empty\n"); return 1; }
+    var o = alloc(12 * 8);
+    var rc = anuk_text_drift(cfgR, pR, cfgQ, pQ, recs, nt, o);
+    if (rc == 0 - 1) {
+        _anuk_eput(nm); _anuk_eput(": --text: the reference does not reproduce the fixture's continuations");
+        _anuk_eput(" (not this model's fixture)\n");
+        return 1;
+    }
+    if (rc != 0) {
+        _anuk_eput(nm); _anuk_eput(": --text: a sequence past the context or the vocabulary, or a refused forward\n");
+        return 1;
+    }
+    var pos = load64(o);
+    _anuk_sput("text ("); _anuk_puti(nt); _anuk_sput(" prompts, "); _anuk_puti(pos);
+    _anuk_sput(" positions): top-1 == reference at "); _anuk_puti(load64(o + 8)); _anuk_sput("/"); _anuk_puti(pos);
+    _anuk_sput(", mean KL "); fmt_float(f64_div(load64(o + 16), f64_from(pos)), 6);
+    _anuk_sput(" nats (max "); fmt_float(load64(o + 24), 4); _anuk_sput(")\n");
+    _anuk_sput("text by the reference's top-2 margin: < 0.5 "); _anuk_puti(load64(o + 40)); _anuk_sput("/");
+    _anuk_puti(load64(o + 32)); _anuk_sput(", 0.5 to 2 "); _anuk_puti(load64(o + 56)); _anuk_sput("/");
+    _anuk_puti(load64(o + 48)); _anuk_sput(", >= 2 "); _anuk_puti(load64(o + 72)); _anuk_sput("/");
+    _anuk_puti(load64(o + 64)); _anuk_sput("\n");
+    _anuk_sput("text free-running: "); _anuk_puti(load64(o + 80)); _anuk_sput("/"); _anuk_puti(pos);
+    _anuk_sput(" tokens before each prompt's first divergence; "); _anuk_puti(load64(o + 88));
+    _anuk_sput("/"); _anuk_puti(nt); _anuk_sput(" prompts in full\n");
     return 0;
 }
 
@@ -227,12 +260,16 @@ fn _gpt2_cross(st_path, gg_path): i64 {
 #   error, the logit drift and the argmax agreement over T_run = 8 positions; with
 #   fix_path (1.6.1, `--fixture`), the agreement with HF's argmax over the HF-oracle
 #   fixture's positions (48 for gpt2_oracle_v1.bin), a steadier measure than the 8.
-fn _anuk_qgguf(ref_path, q_path, fix_path): i64 { return _anuk_qgguf_m(0, ref_path, q_path, fix_path); }
+#   text_path (`--text`): the drift on a text fixture's prompts (anuk_text_drift), whose
+#   continuations the reference must reproduce: top-1 agreement and KL per continuation
+#   position, agreement by the reference's own top-2 margin, and the quantized model's own
+#   greedy continuations against the fixture's.
+fn _anuk_qgguf(ref_path, q_path, fix_path): i64 { return _anuk_qgguf_m(0, ref_path, q_path, fix_path, 0); }
 
 # _anuk_qgguf for either model (1.8.x): llama = 0, GPT-2 (`gpt2-qgguf`); 1, llama
 # (`llama-qgguf`: the llama doors, the 24-slot descriptor, the reference's config from the
 # config.json beside it or from its llama.* metadata). Same gates, same report.
-fn _anuk_qgguf_m(llama, ref_path, q_path, fix_path): i64 {
+fn _anuk_qgguf_m(llama, ref_path, q_path, fix_path, text_path): i64 {
     var nm = "gpt2-qgguf";
     var hint = ": no block-typed tensor (use gpt2-gguf or gpt2-cross)\n";
     var cb = 64;
@@ -355,6 +392,9 @@ fn _anuk_qgguf_m(llama, ref_path, q_path, fix_path): i64 {
         _anuk_puti(qm); _anuk_sput("/"); _anuk_puti(load64(fo));
         _anuk_sput(" (reference "); _anuk_puti(rm); _anuk_sput("/"); _anuk_puti(load64(fo));
         _anuk_sput("), worst last-row maxabs vs HF "); fmt_float(load64(fo + 8), 4); _anuk_sput("\n");
+    }
+    if (text_path != 0) {
+        if (_anuk_text_report(nm, text_path, cfgR, pR, cfgQ, pQ) != 0) { return 1; }
     }
     var ok = 1;
     if (load64(wd + 16) != 0 || lnan != 0) { _anuk_sput("FAIL: NaN in the quantized import or its logits\n"); ok = 0; }
@@ -817,18 +857,30 @@ fn main(): i64 {
         if (_need(4, "anukulana: gpt2-cross needs <model.safetensors> <model.gguf>\n") == 0) { return 1; }
         return _gpt2_cross(argv(2), argv(3));
     }
-    if (streq(cmd, "gpt2-qgguf") == 1) {
-        if (_need(4, "anukulana: gpt2-qgguf needs <reference model> <quantized.gguf>\n") == 0) { return 1; }
+    if ((streq(cmd, "gpt2-qgguf") == 1) || (streq(cmd, "llama-qgguf") == 1)) {
+        if (argc() < 4) {
+            _anuk_eput("anukulana: "); _anuk_eput(cmd); _anuk_eput(" needs <reference model> <quantized.gguf>\n");
+            return 1;
+        }
         var qfix = 0;
-        if (argc() >= 5) {
-            if (streq(argv(4), "--fixture") == 0 || argc() > 6) {
-                _anuk_eput("anukulana: gpt2-qgguf: unknown option (only --fixture <fixture.bin>)\n");
+        var qtext = 0;
+        var qi = 4;
+        while (qi < argc()) {
+            if ((streq(argv(qi), "--fixture") == 1) && (qi + 1 < argc())) {
+                qfix = argv(qi + 1);
+                qi = qi + 2;
+            } elif ((streq(argv(qi), "--text") == 1) && (qi + 1 < argc())) {
+                qtext = argv(qi + 1);
+                qi = qi + 2;
+            } else {
+                _anuk_eput("anukulana: "); _anuk_eput(cmd);
+                _anuk_eput(": unknown option (only --fixture <fixture.bin>, --text <fixture.tsv>)\n");
                 return 2;
             }
-            if (_need(6, "anukulana: --fixture needs a <fixture.bin>\n") == 0) { return 1; }
-            qfix = argv(5);
         }
-        return _anuk_qgguf(argv(2), argv(3), qfix);
+        var ql = 0;
+        if (streq(cmd, "llama-qgguf") == 1) { ql = 1; }
+        return _anuk_qgguf_m(ql, argv(2), argv(3), qfix, qtext);
     }
     if (streq(cmd, "llama-lora") == 1) {
         if (_need(3, "anukulana: llama-lora needs a <model.{safetensors,gguf}>\n") == 0) { return 1; }
@@ -837,19 +889,6 @@ fn main(): i64 {
     if (streq(cmd, "llama-qlora") == 1) {
         if (_need(3, "anukulana: llama-qlora needs a <model.{safetensors,gguf}>\n") == 0) { return 1; }
         return anuk_llama_qlora(argv(2));
-    }
-    if (streq(cmd, "llama-qgguf") == 1) {
-        if (_need(4, "anukulana: llama-qgguf needs <reference model> <quantized.gguf>\n") == 0) { return 1; }
-        var lqfix = 0;
-        if (argc() >= 5) {
-            if (streq(argv(4), "--fixture") == 0 || argc() > 6) {
-                _anuk_eput("anukulana: llama-qgguf: unknown option (only --fixture <fixture.bin>)\n");
-                return 2;
-            }
-            if (_need(6, "anukulana: --fixture needs a <fixture.bin>\n") == 0) { return 1; }
-            lqfix = argv(5);
-        }
-        return _anuk_qgguf_m(1, argv(2), argv(3), lqfix);
     }
     if (streq(cmd, "convert") == 1) {
         if (_need(4, "anukulana: convert needs <model.{safetensors,gguf}> <out.tula> [--sk <key>]\n") == 0) {

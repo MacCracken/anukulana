@@ -317,3 +317,75 @@ fn anuk_greedy(cfg, params, ids, n_prompt, n_new, eot, out, emit): i64 {
     if (rc != RU_OK()) { return rc; }
     return k;
 }
+
+# ---- text fixtures (the quantization drift on text reads them) ------------------------
+
+# 1 when c is an ASCII digit.
+fn _anuk_digit(c): i64 {
+    if ((c >= 48) && (c <= 57)) { return 1; }
+    return 0;
+}
+
+# The sequences of a text fixture (tests/fixtures/*_text_v1.tsv, written by
+# tests/oracle/gen_text_fixture.py and gen_llama_text_fixture.py). Lines that start with '#',
+# and empty lines, are skipped; every other line is
+#   name <TAB> prompt as hex <TAB> "<prompt ids> | <continuation ids>" <TAB> min margin
+# and only the third field is read. Each record (24 bytes, cap of them in out) is: +0 an i64
+# array of the prompt's ids then the continuation's, +8 the prompt's length, +16 the
+# continuation's. Returns the count, or -1 the file cannot be read (or passes
+# ANUK_VOCAB_FILE_MAX), -2 a line without a third field, an id that is not a whole number, no
+# '|' or a second one, or an empty prompt or continuation, -3 more than cap sequences.
+fn anuk_text_fixture(path, out, cap): i64 {
+    var lenbox = alloc(8);
+    var buf = file_read_whole_max(path, ANUK_VOCAB_FILE_MAX(), lenbox);
+    if (buf == 0) { return 0 - 1; }
+    var len = load64(lenbox);
+    var n = 0;
+    var i = 0;
+    while (i < len) {
+        var e = i;
+        while ((e < len) && (load8(buf + e) != 10)) { e = e + 1; }
+        var le = e;
+        if ((le > i) && (load8(buf + le - 1) == 13)) { le = le - 1; }
+        if ((le > i) && (load8(buf + i) != 35)) {
+            var f = i;                                   # the third field: after two tabs
+            var tabs = 0;
+            while ((f < le) && (tabs < 2)) { if (load8(buf + f) == 9) { tabs = tabs + 1; } f = f + 1; }
+            if (tabs < 2) { return 0 - 2; }
+            var fe = f;
+            while ((fe < le) && (load8(buf + fe) != 9)) { fe = fe + 1; }
+            if (n >= cap) { return 0 - 3; }
+            var ids = alloc((fe - f) * 8 + 8);
+            var cnt = 0;
+            var np = 0 - 1;
+            var k = f;
+            while (k < fe) {
+                var c = load8(buf + k);
+                if (c == 32) { k = k + 1; }
+                elif (c == 124) {
+                    if (np >= 0) { return 0 - 2; }
+                    np = cnt;
+                    k = k + 1;
+                } elif (_anuk_digit(c) == 1) {
+                    var v = 0;
+                    while ((k < fe) && (_anuk_digit(load8(buf + k)) == 1)) {
+                        if (v > 100000000) { return 0 - 2; }
+                        v = v * 10 + (load8(buf + k) - 48);
+                        k = k + 1;
+                    }
+                    store64(ids + cnt * 8, v);
+                    cnt = cnt + 1;
+                } else {
+                    return 0 - 2;
+                }
+            }
+            if ((np < 1) || (cnt - np < 1)) { return 0 - 2; }
+            store64(out + n * 24, ids);
+            store64(out + n * 24 + 8, np);
+            store64(out + n * 24 + 16, cnt - np);
+            n = n + 1;
+        }
+        i = e + 1;
+    }
+    return n;
+}

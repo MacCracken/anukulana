@@ -80,8 +80,9 @@ llama-qgguf: build
 	  grep -q 'differing 0,' $$out || { cat $$out; echo "llama-qgguf: $$t differs from ggml"; exit 1; }; \
 	  echo "$$t: == ggml's dequantization ($$(grep -o 'params [0-9]*, differing 0' $$out))"; \
 	  ./build/anukulana llama-qgguf $(LLAMA_MODEL) $$d/model-$$t.gguf \
-	    --fixture tests/fixtures/llama_oracle_v1.bin > $$out 2>&1 || { cat $$out; exit 1; }; \
-	  grep -E '^(weights vs|fixture)' $$out | sed "s/^/  $$t /"; \
+	    --fixture tests/fixtures/llama_oracle_v1.bin --text tests/fixtures/llama_text_v1.tsv \
+	    > $$out 2>&1 || { cat $$out; exit 1; }; \
+	  grep -E '^(weights vs|fixture|text)' $$out | sed "s/^/  $$t /"; \
 	done
 
 # LoRA and QLoRA over a llama import (1.8.x): the head adapter must adapt 8/8 over the frozen

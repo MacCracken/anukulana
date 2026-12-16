@@ -230,3 +230,131 @@ fn anuk_oracle_agreement(fix_path, cfg, params, out): i64 {
     store64(out + 8, worst);
     return hits;
 }
+
+# ---- quantization drift on text -------------------------------------------------------
+
+# The top-2 margin (largest logit minus the second, f64) of row[0, V).
+fn _orc_margin(row, V): i64 {
+    var a = load64(row);
+    var b = load64(row + 8);
+    if (f64_lt(a, b) == 1) { var t = a; a = b; b = t; }
+    var j = 2;
+    while (j < V) {
+        var x = load64(row + j * 8);
+        if (f64_gt(x, a) == 1) { b = a; a = x; }
+        elif (f64_gt(x, b) == 1) { b = x; }
+        j = j + 1;
+    }
+    return f64_sub(a, b);
+}
+
+# log of the softmax's normalizer of row[0, V): max + ln(sum exp(x - max)), f64.
+fn _orc_logz(row, V): i64 {
+    var m = load64(row);
+    var j = 1;
+    while (j < V) { if (f64_gt(load64(row + j * 8), m) == 1) { m = load64(row + j * 8); } j = j + 1; }
+    var z = f64_from(0);
+    j = 0;
+    while (j < V) { z = f64_add(z, f64_exp(f64_sub(load64(row + j * 8), m))); j = j + 1; }
+    return f64_add(m, f64_ln(z));
+}
+
+# KL(softmax(r) || softmax(q)) over V logits, in nats (f64).
+fn _orc_kl(r, q, V): i64 {
+    var lr = _orc_logz(r, V);
+    var lq = _orc_logz(q, V);
+    var kl = f64_from(0);
+    var j = 0;
+    while (j < V) {
+        var a = f64_sub(load64(r + j * 8), lr);       # log p
+        var b = f64_sub(load64(q + j * 8), lq);       # log q
+        kl = f64_add(kl, f64_mul(f64_exp(a), f64_sub(a, b)));
+        j = j + 1;
+    }
+    return kl;
+}
+
+# Quantization drift on text. For each of the n sequences in recs (anuk_text_fixture's
+# records: a prompt and the reference's greedy continuation), the reference (cfgR, pR) and the
+# quantized model (cfgQ, pQ) run the whole sequence in one batch forward. At each continuation
+# position (the token predicted from the one before it):
+#   - the reference's argmax must be the fixture's token, or the fixture is not this model's;
+#   - top-1 agreement of the quantized argmax with it;
+#   - KL(reference || quantized) of the two next-token distributions, in nats;
+#   - the agreement bucketed by the reference's own top-2 margin: < 0.5, 0.5 to 2, >= 2.
+# Then the quantized model continues each prompt greedily for as many tokens as the fixture's,
+# and the matching prefix is counted. out (12 cells): 0 positions; 1 agreements; 2 the KL sum
+# and 3 the largest KL (f64); 4, 5 the positions and agreements with margin < 0.5; 6, 7 for
+# 0.5 to 2; 8, 9 for >= 2; 10 the free-running tokens matched before each prompt's first
+# divergence, summed; 11 the prompts matched in full. Returns 0, or -1 the reference does not
+# reproduce a continuation, -2 a sequence past either context, an id outside the vocabulary or
+# the two vocabularies differ, -3 a forward or the decode refused, or memory was refused.
+fn anuk_text_drift(cfgR, pR, cfgQ, pQ, recs, n, out): i64 {
+    var V = ru_cfg_v(cfgR);
+    if (ru_cfg_v(cfgQ) != V) { return 0 - 2; }
+    var k = 0;
+    while (k < 12) { store64(out + k * 8, 0); k = k + 1; }
+    store64(out + 16, f64_from(0));
+    store64(out + 24, f64_from(0));
+    var half = f64_div(f64_from(1), f64_from(2));
+    var two = f64_from(2);
+    var s = 0;
+    while (s < n) {
+        var ids = load64(recs + s * 24);
+        var np = load64(recs + s * 24 + 8);
+        var ng = load64(recs + s * 24 + 16);
+        var L = np + ng;
+        if ((L > ru_cfg_t(cfgR)) || (L > ru_cfg_t(cfgQ))) { return 0 - 2; }
+        var q = 0;
+        while (q < L) {
+            if ((load64(ids + q * 8) < 0) || (load64(ids + q * 8) >= V)) { return 0 - 2; }
+            q = q + 1;
+        }
+        var bytes = L * V * 8;
+        var LR = mmap_anon(bytes);
+        var LQ = mmap_anon(bytes);
+        var gen = alloc(ng * 8 + 8);
+        var rc = 0;
+        if ((LR == 0) || (LQ == 0) || (gen == 0)) { rc = 0 - 3; }
+        if (rc == 0) {
+            if (ru_model_fwd_n(cfgR, pR, ids, L, LR, 0) != RU_OK()) { rc = 0 - 3; }
+        }
+        if (rc == 0) {
+            if (ru_model_fwd_n(cfgQ, pQ, ids, L, LQ, 0) != RU_OK()) { rc = 0 - 3; }
+        }
+        var t = np - 1;
+        while ((rc == 0) && (t < L - 1)) {
+            var rr = LR + t * V * 8;
+            var rq = LQ + t * V * 8;
+            var want = load64(ids + (t + 1) * 8);
+            if (ru_argmax(rr, V) != want) { rc = 0 - 1; }
+            else {
+                var hit = 0;
+                if (ru_argmax(rq, V) == want) { hit = 1; }
+                var kl = _orc_kl(rr, rq, V);
+                var mg = _orc_margin(rr, V);
+                var bk = 8;
+                if (f64_lt(mg, half) == 1) { bk = 4; }
+                elif (f64_lt(mg, two) == 1) { bk = 6; }
+                store64(out, load64(out) + 1);
+                store64(out + 8, load64(out + 8) + hit);
+                store64(out + 16, f64_add(load64(out + 16), kl));
+                if (f64_gt(kl, load64(out + 24)) == 1) { store64(out + 24, kl); }
+                store64(out + bk * 8, load64(out + bk * 8) + 1);
+                store64(out + (bk + 1) * 8, load64(out + (bk + 1) * 8) + hit);
+            }
+            t = t + 1;
+        }
+        if (LR != 0) { cyr_munmap(LR, bytes); }
+        if (LQ != 0) { cyr_munmap(LQ, bytes); }
+        if (rc != 0) { return rc; }
+        var got = anuk_greedy(cfgQ, pQ, ids, np, ng, 0 - 1, gen, 0);
+        if (got < 0) { return 0 - 3; }
+        var m = 0;
+        while ((m < got) && (load64(gen + m * 8) == load64(ids + (np + m) * 8))) { m = m + 1; }
+        store64(out + 80, load64(out + 80) + m);
+        if (m == ng) { store64(out + 88, load64(out + 88) + 1); }
+        s = s + 1;
+    }
+    return 0;
+}

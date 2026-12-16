@@ -15,7 +15,7 @@ them: the weight **format** is `tula`; the transformer **forward** is `rupantara
 
 ## Status
 
-**1.9.0 — STABLE: the Type-3 reference, frozen at 1.0.0 + the GGUF door + text in, text out + the llama architecture** ([`docs/api.md`](docs/api.md) +
+**1.10.0 — STABLE: the Type-3 reference, frozen at 1.0.0 + the GGUF door + text in, text out + the llama architecture** ([`docs/api.md`](docs/api.md) +
 [`STABILITY.md`](STABILITY.md); parsers fuzz-gated, audited —
 [`SECURITY.md`](SECURITY.md) and the 2026-11-09 P(-1) sweep,
 [`docs/audit/2026-11-09-audit.md`](docs/audit/2026-11-09-audit.md); benchmarks captured). The charter (import → run →
@@ -52,7 +52,10 @@ greedy continuations reproduced id for id through both doors (`make llama-text`)
 dependencies caught up (tula 1.13.0, sigil 3.14.6): every output unchanged, and signed writes and
 verified loads 2.6–3.8× faster on sigil's SHA-512. *1.9.0:* `convert` keeps Q4_0 and Q4_1 packed
 (tula's INT4 / UINT4 with F16 block scales), as it keeps Q8_0: a Q4_0 GPT-2 converts to a 73.1 MB
-signed file instead of 497.8 MB, still loading bit-identical to the GGUF. See
+signed file instead of 497.8 MB, still loading bit-identical to the GGUF. *1.10.0:* `gpt2-qgguf` /
+`llama-qgguf --text` measure a quantized file's drift on real prompts (top-1 agreement, KL, the
+agreement by the reference's own confidence, free-running divergence). Across 20 files, a token
+flips almost only where the unquantized model was already unsure. See
 [`docs/development/roadmap.md`](docs/development/roadmap.md). The Cyrius pin and
 the dependency tags are in [`cyrius.cyml`](cyrius.cyml); the CHANGELOG records
 each move.

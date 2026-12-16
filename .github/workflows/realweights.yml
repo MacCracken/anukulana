@@ -377,7 +377,8 @@ jobs:
             ./build/anukulana gpt2-qgguf "$RUNNER_TEMP/$base-ggml-f32.gguf" "$f" | tee "$RUNNER_TEMP/oracle.txt"
             grep -q 'differing 0,' "$RUNNER_TEMP/oracle.txt"
             rm -f "$RUNNER_TEMP/$base-ggml-f32.gguf"
-            ./build/anukulana gpt2-qgguf "$GPT2_MODEL" "$f" --fixture tests/fixtures/gpt2_oracle_v1.bin
+            ./build/anukulana gpt2-qgguf "$GPT2_MODEL" "$f" --fixture tests/fixtures/gpt2_oracle_v1.bin \
+              --text tests/fixtures/gpt2_text_v1.tsv
           done
 
       - name: Convert the Q8_0, Q4_0 and Q4_1 GGUFs (kept packed) and run from each converted file

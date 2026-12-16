@@ -154,7 +154,7 @@ fn test_vocab_load(): i64 {
     assert_eq(tv_write_vocab("/tmp/anuk_text/vocab.json", 266) > 0, 1, "vocab.json written");
     assert_eq(tv_write_merges("/tmp/anuk_text/merges.txt") > 0, 1, "merges.txt written");
     assert_eq(anuk_vocab_load("/tmp/anuk_text/vocab.json", "/tmp/anuk_text/merges.txt"), 266,
-        "the small table loads through vocab.json + merges.txt");
+      "the small table loads through vocab.json + merges.txt");
     assert_eq(gpt2_tok_nmerges(), 9, "nine merges, the CRLF line included");
     var ids = alloc(8 * 64);
     assert_eq(anuk_text_encode("hello world", 11, ids), 2, "hello world: two tokens");
@@ -175,11 +175,11 @@ fn test_vocab_load(): i64 {
     assert_eq(anuk_vocab_load("/tmp/anuk_text/bad.json", "/tmp/anuk_text/merges.txt"), 0 - 3, "id 0 twice");
     tv_file("/tmp/anuk_text/bad.json", "{\"a\": 0}");
     assert_eq(anuk_vocab_load("/tmp/anuk_text/bad.json", "/tmp/anuk_text/merges.txt"), 0 - 11,
-        "akshara refuses fewer than 256 tokens (-1 -> -11)");
+      "akshara refuses fewer than 256 tokens (-1 -> -11)");
     assert_eq(anuk_vocab_load("/tmp/anuk_text/vocab.json", "/tmp/anuk_text/none.txt"), 0 - 4, "no merges.txt");
     tv_file("/tmp/anuk_text/bad.txt", "#version: 0.2\nzz q\n");
     assert_eq(anuk_vocab_load("/tmp/anuk_text/vocab.json", "/tmp/anuk_text/bad.txt"), 0 - 15,
-        "akshara refuses a merge of no tokens (-5 -> -15)");
+      "akshara refuses a merge of no tokens (-5 -> -15)");
     assert_eq(gpt2_tok_vocab(), 266, "the refusals kept the installed table");
     assert_eq(anuk_text_encode("hello world", 11, ids), 2, "and it still encodes");
     return 0;
@@ -502,12 +502,184 @@ fn test_tok_json_load(): i64 {
     return 0;
 }
 
+# ---- quantization drift on text ---------------------------------------------------------
+
+# anuk_text_fixture: records, comments, CRLF, the real fixtures, every refusal.
+fn test_text_fixture(): i64 {
+    sys_mkdir("/tmp/anuk_text", 448);
+    var recs = alloc(24 * 16);
+    tv_file("/tmp/anuk_text/fx.tsv", "# a comment\n\na\t68\t1 2 3 | 4 5\t0.5\r\nb\tff\t7 | 8 9 10\t1.0\n");
+    assert_eq(anuk_text_fixture("/tmp/anuk_text/fx.tsv", recs, 16), 2,
+      "two sequences; the comment and blank line skipped");
+    var a = load64(recs);
+    assert_eq(load64(recs + 8), 3, "a: a 3-id prompt");
+    assert_eq(load64(recs + 16), 2, "and a 2-id continuation (CRLF handled)");
+    assert_eq(load64(a) + load64(a + 16) * 10 + load64(a + 32) * 100, 1 + 30 + 500, "ids 1 2 3 4 5 in order");
+    assert_eq(load64(recs + 24 + 8), 1, "b: a 1-id prompt");
+    assert_eq(load64(recs + 24 + 16), 3, "and 3 continuation ids");
+    assert_eq(anuk_text_fixture("/tmp/anuk_text/fx.tsv", recs, 1), 0 - 3, "more sequences than room");
+    assert_eq(anuk_text_fixture("/tmp/anuk_text/none.tsv", recs, 16), 0 - 1, "no file");
+    tv_file("/tmp/anuk_text/bad.tsv", "a\t68\n");
+    assert_eq(anuk_text_fixture("/tmp/anuk_text/bad.tsv", recs, 16), 0 - 2, "no third field");
+    tv_file("/tmp/anuk_text/bad.tsv", "a\t68\t1 2 3\t0\n");
+    assert_eq(anuk_text_fixture("/tmp/anuk_text/bad.tsv", recs, 16), 0 - 2, "no '|'");
+    tv_file("/tmp/anuk_text/bad.tsv", "a\t68\t1 x | 2\t0\n");
+    assert_eq(anuk_text_fixture("/tmp/anuk_text/bad.tsv", recs, 16), 0 - 2, "an id that is not a number");
+    tv_file("/tmp/anuk_text/bad.tsv", "a\t68\t | 2\t0\n");
+    assert_eq(anuk_text_fixture("/tmp/anuk_text/bad.tsv", recs, 16), 0 - 2, "an empty prompt");
+    tv_file("/tmp/anuk_text/bad.tsv", "a\t68\t1 2 |\t0\n");
+    assert_eq(anuk_text_fixture("/tmp/anuk_text/bad.tsv", recs, 16), 0 - 2, "an empty continuation");
+    tv_file("/tmp/anuk_text/bad.tsv", "a\t68\t1 | 2 | 3\t0\n");
+    assert_eq(anuk_text_fixture("/tmp/anuk_text/bad.tsv", recs, 16), 0 - 2, "a second '|'");
+    assert_eq(anuk_text_fixture("tests/fixtures/gpt2_text_v1.tsv", recs, 16), 4, "GPT-2's text fixture: 4 prompts");
+    assert_eq(anuk_text_fixture("tests/fixtures/llama_text_v1.tsv", recs, 16), 6, "SmolLM2's: 6 prompts");
+    var l0 = load64(recs);
+    assert_eq(load64(recs + 8), 5, "its first prompt is 5 ids");
+    assert_eq(load64(l0) + load64(l0 + 32), 504 + 314, "504 ... 314 (The capital of France is)");
+    assert_eq(load64(recs + 16), 20, "and 20 continuation ids");
+    return 0;
+}
+
+# The reference's margin bucket counts recomputed here, independently of _orc_margin: the
+# argmax, then the largest of the rest. Returns the number of the three counts in out (cells
+# 4, 6, 8) that differ, plus 100 when every position falls in one bucket (no test power).
+fn td_buckets_bad(cfg, P, recs, n, out): i64 {
+    var V = ru_cfg_v(cfg);
+    var cnt = alloc(24);
+    store64(cnt, 0); store64(cnt + 8, 0); store64(cnt + 16, 0);
+    var s = 0;
+    while (s < n) {
+        var ids = load64(recs + s * 24);
+        var np = load64(recs + s * 24 + 8);
+        var L = np + load64(recs + s * 24 + 16);
+        var lg = t_alloc(L * V);
+        ru_model_fwd_n(cfg, P, ids, L, lg, 0);
+        var t = np - 1;
+        while (t < L - 1) {
+            var row = lg + t * V * 8;
+            var top = ru_argmax(row, V);
+            var sec = f64_from(0 - 1000000);
+            var j = 0;
+            while (j < V) {
+                if ((j != top) && (f64_gt(load64(row + j * 8), sec) == 1)) { sec = load64(row + j * 8); }
+                j = j + 1;
+            }
+            var mg = f64_sub(load64(row + top * 8), sec);
+            var b = 2;
+            if (f64_lt(mg, f64_div(f64_from(1), f64_from(2))) == 1) { b = 0; }
+            elif (f64_lt(mg, f64_from(2)) == 1) { b = 1; }
+            store64(cnt + b * 8, load64(cnt + b * 8) + 1);
+            t = t + 1;
+        }
+        s = s + 1;
+    }
+    var bad = 0;
+    if (load64(cnt) != load64(out + 32)) { bad = bad + 1; }
+    if (load64(cnt + 8) != load64(out + 48)) { bad = bad + 1; }
+    if (load64(cnt + 16) != load64(out + 64)) { bad = bad + 1; }
+    var used = 0;
+    var k = 0;
+    while (k < 3) { if (load64(cnt + k * 8) > 0) { used = used + 1; } k = k + 1; }
+    if (used < 2) { bad = bad + 100; }
+    return bad;
+}
+
+# a record (24 bytes) for ids[0, np + ng)
+fn td_rec(r, ids, np, ng): i64 { store64(r, ids); store64(r + 8, np); store64(r + 16, ng); return 0; }
+
+# anuk_text_drift on the small random model: against itself everything agrees and every KL is
+# exactly 0; a perturbed copy drifts; the KL formula against a hand-computed value; every refusal.
+fn test_text_drift(): i64 {
+    # KL(uniform || (1/4, 3/4)) = (1/2) ln(4/3)
+    var ru = t_alloc(2);
+    var qu = t_alloc(2);
+    store64(ru, f64_from(0)); store64(ru + 8, f64_from(0));
+    store64(qu, f64_from(0)); store64(qu + 8, f64_ln(f64_from(3)));
+    var want = f64_mul(f64_div(f64_from(1), f64_from(2)), f64_ln(f64_div(f64_from(4), f64_from(3))));
+    var dk = f64_sub(_orc_kl(ru, qu, 2), want);
+    if (f64_lt(dk, f64_from(0)) == 1) { dk = f64_neg(dk); }
+    assert_eq(f64_lt(dk, f64_div(f64_from(1), f64_from(1000000000))), 1, "KL(u || (1/4, 3/4)) = ln(4/3) / 2");
+    store64(qu + 8, f64_from(5));
+    assert_eq(_orc_margin(qu, 2), f64_from(5), "the top-2 margin of (0, 5) is 5");
+    var m4 = t_alloc(4);
+    store64(m4, f64_from(1)); store64(m4 + 8, f64_from(7));
+    store64(m4 + 16, f64_from(3)); store64(m4 + 24, f64_from(6));
+    assert_eq(_orc_margin(m4, 4), f64_from(1), "the top-2 margin of (1, 7, 3, 6) is 1");
+    var V = 266; var C = 8; var T = 12; var nh = 2; var NL = 2;
+    var cfg = alloc(64);
+    ru_cfg_init(cfg, V, C, T, nh, nh, NL, 4 * C, 1);
+    var np = ru_params_count(cfg);
+    var P = alloc(8 * np);
+    tg_fill(cfg, P);
+    var s1 = alloc(8 * 16);                          # prompt 259 7 120 + its 6-id continuation
+    store64(s1, 259); store64(s1 + 8, 7); store64(s1 + 16, 120);
+    assert_eq(anuk_greedy(cfg, P, s1, 3, 6, 0 - 1, s1 + 24, 0), 6, "the first sequence's continuation");
+    var s2 = alloc(8 * 16);
+    var i = 0;
+    while (i < 4) { store64(s2 + i * 8, (i * 37 + 11) % V); i = i + 1; }
+    assert_eq(anuk_greedy(cfg, P, s2, 4, 5, 0 - 1, s2 + 32, 0), 5, "the second's");
+    var recs = alloc(48);
+    td_rec(recs, s1, 3, 6);
+    td_rec(recs + 24, s2, 4, 5);
+    var out = alloc(12 * 8);
+    assert_eq(anuk_text_drift(cfg, P, cfg, P, recs, 2, out), 0, "the model against itself runs");
+    assert_eq(load64(out), 11, "11 continuation positions");
+    assert_eq(load64(out + 8), 11, "all agree");
+    assert_eq(load64(out + 16), f64_from(0), "and every KL is exactly 0");
+    assert_eq(load64(out + 32) + load64(out + 48) + load64(out + 64), 11, "the margin buckets hold every position");
+    assert_eq(td_buckets_bad(cfg, P, recs, 2, out), 0,
+      "each bucket's count equals a margin recomputed here, over at least two buckets");
+    assert_eq(load64(out + 80), 11, "free-running: all 11 tokens match");
+    assert_eq(load64(out + 88), 2, "both prompts in full");
+    # a perturbed copy: every block weight scaled by 1.25
+    var Q = alloc(8 * np);
+    var emb = (V + T) * C;
+    i = 0;
+    while (i < np) {
+        var w = load64(P + i * 8);
+        if ((i >= emb) && (i < np - 2 * C)) { w = f64_mul(w, f64_div(f64_from(5), f64_from(4))); }
+        store64(Q + i * 8, w);
+        i = i + 1;
+    }
+    assert_eq(anuk_text_drift(cfg, P, cfg, Q, recs, 2, out), 0, "a perturbed copy runs");
+    assert_eq(f64_gt(load64(out + 16), f64_from(0)), 1, "its KL sum is positive");
+    assert_eq(f64_gt(load64(out + 24), f64_from(0)), 1, "and so is its largest KL");
+    assert_eq(load64(out + 40) + load64(out + 56) + load64(out + 72), load64(out + 8),
+      "the buckets' agreements add up to the total");
+    # token embedding rows shifted by one id (the head is tied): the answers move. (Negating
+    # every weight is no test: with a tied head the logits barely change.)
+    memcpy(Q, P, 8 * np);
+    var v = 0;
+    while (v < V) { memcpy(Q + v * C * 8, P + ((v + 1) % V) * C * 8, C * 8); v = v + 1; }
+    assert_eq(anuk_text_drift(cfg, P, cfg, Q, recs, 2, out), 0, "a copy with shifted embeddings runs");
+    assert_eq(load64(out + 8) < 11, 1, "and disagrees somewhere");
+    assert_eq(load64(out + 88) < 2, 1, "so a prompt no longer matches in full");
+    # refusals
+    var bad = alloc(8 * 16);
+    memcpy(bad, s1, 72);
+    store64(bad + 40, (load64(bad + 40) + 1) % V);   # the third continuation id, changed
+    td_rec(recs + 24, bad, 3, 6);
+    assert_eq(anuk_text_drift(cfg, P, cfg, P, recs, 2, out), 0 - 1, "a continuation the reference does not make");
+    td_rec(recs + 24, s2, 4, 9);                     # 13 ids at T = 12
+    assert_eq(anuk_text_drift(cfg, P, cfg, P, recs, 2, out), 0 - 2, "a sequence past the context");
+    memcpy(bad, s1, 72);
+    store64(bad + 8, V);
+    td_rec(recs + 24, bad, 3, 6);
+    assert_eq(anuk_text_drift(cfg, P, cfg, P, recs, 2, out), 0 - 2, "an id outside the vocabulary");
+    var cfg2 = alloc(64);
+    ru_cfg_init(cfg2, V + 1, C, T, nh, nh, NL, 4 * C, 1);
+    assert_eq(anuk_text_drift(cfg, P, cfg2, P, recs, 1, out), 0 - 2, "two vocabularies that differ");
+    return 0;
+}
+
 fn main(): i64 {
     alloc_init();
     test_merge_lines();
     test_vocab_load();
     test_tok_json_load();
     test_greedy();
+    test_text_fixture();
+    test_text_drift();
     return assert_summary();
 }
 

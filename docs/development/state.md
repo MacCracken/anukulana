@@ -1,9 +1,25 @@
 # anukulana — Current State
 
-> **Last refresh**: 2026-12-15 (1.9.0) | **Cadence**: every release.
+> **Last refresh**: 2026-12-16 (1.10.0) | **Cadence**: every release.
 > `CLAUDE.md` is preferences/process; this file is volatile state.
 
 ## Version
+
+**1.10.0 — 2026-12-16 (quantization drift on text).**
+- **What changed:** `gpt2-qgguf` / `llama-qgguf --text <fixture.tsv>` (`anuk_text_drift`,
+  `anuk_text_fixture`).
+  - **Teacher-forced, per continuation position:** top-1 agreement and KL(reference ‖ quantized),
+    with the agreement bucketed by the reference's top-2 margin.
+  - **Free-running:** the quantized model's own greedy continuations.
+  - **Refused:** a fixture the reference does not reproduce.
+  - **Reported, not gated.**
+- **Found, over GPT-2's and SmolLM2's ten quantized files each:**
+  - **The quantizer matters as much as the bit width:** GPT-2's single-type gguf-py Q4_0 drifts
+    2.15 nats, its llama-quantize Q4_K_M 0.079.
+  - **Agreement rises with the reference's margin:** 45 / 77 / 94 % for GPT-2, and 69 / 92 /
+    100 % for SmolLM2.
+- **Same results for GPT-2:** the 14 outputs and the files they write are 1.9.0's.
+- **Suite:** **986** on x86_64 and under qemu-aarch64 (+43, all in the `text` suite).
 
 **1.9.0 — 2026-12-15 (packed 4-bit `convert`).**
 - **What changed:** `convert` keeps Q4_0 (INT4 + F16 `.scale`) and Q4_1 (UINT4 + F16 `.scale` and
@@ -268,11 +284,12 @@ CHANGELOG.
 1.8.0 imports the llama architecture through both doors; 1.8.1 adds quantized llama GGUF, LoRA /
 QLoRA over llama, and persistence; 1.8.2 adds text through SmolLM2's tokenizer, which closes the
 planned 1.8.x bites; 1.8.3 catches the dependencies up; 1.9.0 keeps Q4_0 and Q4_1 packed in
-`convert`. Left in **1.7.x**: be
+`convert`; 1.10.0 measures quantization drift on text. Left in **1.7.x**: be
 rupantara's 1.0 consumer gate on its `1.0.0-rc.N` tags (its 0.8.x). anukulana's own 1.x.x work is
 unblocked too: the
-bit-identical `lora_adam` hoist, duplicate-name detection in safetensors headers, and the
-quantization drift measured on text prompts. Every request filed with other repos on
+bit-identical `lora_adam` hoist, duplicate-name detection in safetensors headers, and telling a
+failed write apart from a misshapen tensor in `convert`'s error. Every request filed with other
+repos on
 2026-11-09 is resolved: rupantara's two (the softmax `exp` cost, the 29 layout helpers), akshara's (a
 pretrained GPT-2 vocabulary), sigil's (SHA-512 speed, sigil 3.14.0, taken in 1.8.3) and tula's (the
 INT8 scale sidecar, answered by its ADRs 0011 and 0015). See

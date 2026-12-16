@@ -6,6 +6,89 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-16
+
+Quantization drift on text: `gpt2-qgguf` and `llama-qgguf` take `--text <fixture.tsv>` and measure
+a quantized file against its unquantized model on real prompts, not integer patterns.
+
+### Added
+
+- **`--text <fixture.tsv>` on `gpt2-qgguf` and `llama-qgguf`**, beside `--fixture`.
+  - **The input:** a text fixture's prompts and HF's greedy continuations (`gpt2_text_v1.tsv`,
+    `llama_text_v1.tsv`). The reference must reproduce every continuation first, or the run is
+    refused as not this model's fixture.
+  - **Teacher-forced, at each continuation position:**
+    - top-1 agreement;
+    - KL(reference ‖ quantized) in nats, softmax in f64;
+    - the agreement bucketed by the reference's own top-2 margin: under 0.5, 0.5 to 2, and 2 or
+      more.
+  - **Free-running:** the quantized model's own greedy continuation, as the tokens before each
+    prompt's first divergence and the prompts matched in full.
+  - **Reported, not gated.**
+- **`anuk_text_drift(cfgR, pR, cfgQ, pQ, recs, n, out)`** (`src/oracle.cyr`) and
+  **`anuk_text_fixture(path, out, cap)`** (`src/text.cyr`).
+- **`make llama-qgguf`** reports the text drift of all ten SmolLM2 files, and the realweights
+  GGUF job reports GPT-2's.
+
+### Results
+
+Every quantized file was measured against its safetensors reference: GPT-2 over 4 prompts and 80
+positions, SmolLM2 over 6 prompts and 120 positions.
+
+  | File | GPT-2: top-1 / 80 | mean KL (nats) | free-running | SmolLM2: top-1 / 120 | mean KL | free-running |
+  |---|---:|---:|---:|---:|---:|---:|
+  | Q8_0 | 74 | 0.0085 | 46 | 119 | 0.0009 | 112 |
+  | Q6_K | 73 | 0.0430 | 39 | 118 | 0.0045 | 108 |
+  | Q5_K_M | 71 | 0.0440 | 36 | 114 | 0.0156 | 70 |
+  | Q5_1 | 57 | 0.4562 | 21 | 113 | 0.0266 | 73 |
+  | Q5_0 | 50 | 0.5943 | 22 | 111 | 0.0332 | 70 |
+  | Q4_K_M | 72 | 0.0787 | 33 | 113 | 0.0284 | 60 |
+  | Q4_1 | 42 | 1.6041 | 21 | 103 | 0.1618 | 37 |
+  | Q4_0 | 45 | 2.1478 | 24 | 107 | 0.1327 | 47 |
+  | Q3_K_M | 70 | 0.1069 | 31 | 104 | 0.1478 | 48 |
+  | Q2_K | 69 | 0.3762 | 34 | 101 | 0.2543 | 47 |
+
+- **The quantizer matters as much as the bit width.**
+  - **GPT-2's legacy-type files** (gguf-py) store all 49 matrices in one type. They drift far
+    more than llama-quantize's mixes, which vary the type per tensor: Q4_0's mean KL is 2.15
+    nats, Q4_K_M's 0.079.
+  - **SmolLM2's files** all come from llama-quantize: its Q4_0 drifts 0.13 nats.
+- **The reference's own margin predicts where quantization flips a token.** Agreement by the
+  reference's top-2 margin, over all ten files of each model:
+
+  | Reference's top-2 margin | < 0.5 | 0.5 to 2 | ≥ 2 |
+  |---|---:|---:|---:|
+  | GPT-2, all ten files | 45 % (63 / 140) | 77 % (286 / 370) | 94 % (274 / 290) |
+  | SmolLM2, all ten files | 69 % (144 / 210) | 92 % (331 / 360) | **100 %** (628 / 630) |
+
+  Nearly every flip falls where the unquantized model was itself unsure. That is the first result
+  for the landscape review's "knowing when it does not know" direction (agnosticos
+  `ml-landscape-review.md` §8).
+- **Free-running is the harshest view.** One early flip changes everything after it, so even
+  GPT-2's Q8_0 keeps only 46 of 80 tokens before the first divergence, and 2 of 4 prompts in full.
+
+### Tests
+
+- **`text.tcyr` (+43, 102):**
+  - **The fixture reader:** records, comments, CRLF, both real fixtures, and every malformed
+    line.
+  - **The measure on the small random model:**
+    - against itself, every position agrees and every KL is exactly 0;
+    - a scaled copy drifts;
+    - a copy with shifted embeddings disagrees.
+  - **The refusals:** a continuation the reference does not make, a sequence past the context, an
+    id outside the vocabulary, two vocabularies.
+  - **The KL against a hand-computed value**: KL(uniform ‖ (¼, ¾)) = ½ ln(4/3).
+  - **The margin buckets against margins recomputed in the test.**
+- **Mutation:** 8 injected bugs, each caught. Two survived the first draft of the tests: a bucket
+  threshold swap, and a second-largest margin update that a 2-element row never exercises. Both
+  now fail.
+- **986 tests** pass on x86_64 and under qemu-aarch64; lint, fmt, vet and doc pass.
+- **`make llama-qgguf`**: all ten SmolLM2 files equal ggml's dequantization, each with its text
+  report.
+- **GPT-2 unchanged:** the 14 real-checkpoint outputs and the files they write are byte-identical
+  to 1.9.0's.
+
 ## [1.9.0] - 2026-12-15
 
 Packed 4-bit `convert`: Q4_0 and Q4_1 are kept packed on tula's INT4 and UINT4, as Q8_0 has been
