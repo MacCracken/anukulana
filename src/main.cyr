@@ -33,6 +33,9 @@ fn usage(fd): i64 {
     _u(fd, "  convert <model.{safetensors,gguf}> <out.tula> [--sk <operator.sk>]\n");
     _u(fd, "                                        signed tula copy at source precision (self-checked)\n");
     _u(fd, "  gpt2-load <model.tula> [--pk <key>]   run from a converted file (batch==decode gate)\n");
+    _u(fd, "  llama <model.safetensors>             llama-architecture import + run (batch==decode)\n");
+    _u(fd, "  llama-oracle <model.safetensors> <fixture.bin> [--f64]\n");
+    _u(fd, "                                        llama HF-fidelity gate (--f64: the all-float64 fixture)\n");
     _u(fd, "  gpt2-text <model.{safetensors,gguf}> <prompt> [--n <count>] [--vocab <dir>] [--ids]\n");
     _u(fd, "                                        greedy continuation of a text prompt (GPT-2's\n");
     _u(fd, "                                         tokenizer: vocab.json + merges.txt, default:\n");
@@ -48,7 +51,10 @@ fn usage(fd): i64 {
 # for both doors (1.2.2: two near-identical copies). The model is imported at its
 # full context and the check runs the first T_run positions (1.5.1: rupantara 0.6's
 # variable-length forward; through 1.5.0 the import repacked for T_run).
-fn _anuk_run_check(label, cfg, params, T_run): i64 {
+fn _anuk_run_check(label, cfg, params, T_run): i64 { return _anuk_run_check_m("GPT-2", label, cfg, params, T_run); }
+
+# _anuk_run_check for any model (1.8.x): `model` names it in the report ("GPT-2", "llama").
+fn _anuk_run_check_m(model, label, cfg, params, T_run): i64 {
     var V = ru_cfg_v(cfg);
     # weight sanity: are the widened params finite? (localizes NaN: weights vs forward)
     var np = ru_params_count(cfg);
@@ -56,7 +62,7 @@ fn _anuk_run_check(label, cfg, params, T_run): i64 {
     var j = 0;
     while (j < np) { var xx = load64(params + j * 8); if (f64_eq(xx, xx) == 0) { nanp = nanp + 1; } j = j + 1; }
     _anuk_sput("params with NaN: "); _anuk_puti(nanp); _anuk_sput(" / "); _anuk_puti(np); _anuk_sput("\n");
-    _anuk_sput("imported GPT-2 ("); _anuk_sput(label); _anuk_sput("): V="); _anuk_puti(V);
+    _anuk_sput("imported "); _anuk_sput(model); _anuk_sput(" ("); _anuk_sput(label); _anuk_sput("): V="); _anuk_puti(V);
     _anuk_sput(" C="); _anuk_puti(ru_cfg_c(cfg));
     _anuk_sput(" NL="); _anuk_puti(ru_cfg_nl(cfg));
     _anuk_sput(" heads="); _anuk_puti(ru_cfg_nh(cfg));
@@ -82,7 +88,7 @@ fn _anuk_run_check(label, cfg, params, T_run): i64 {
     }
     _anuk_sput("logits finite: OK\n");
     if (diffs == 0) {
-        _anuk_sput("RESULT: GPT-2 imported via "); _anuk_sput(label);
+        _anuk_sput("RESULT: "); _anuk_sput(model); _anuk_sput(" imported via "); _anuk_sput(label);
         _anuk_sput(" + ran; batch==decode bit-identical\n");
         return 0;
     }
@@ -97,6 +103,16 @@ fn _gpt2_run(path): i64 {
     var params = anuk_gpt2_import(path, 12, 0, cfg);       # mmap (past alloc cap); full context
     if (params == 0) { _anuk_eput("gpt2: import failed (open / infer / pack)\n"); return 1; }
     return _anuk_run_check("safetensors", cfg, params, 8);
+}
+
+# `llama <model.safetensors>` (1.8.x) — import a llama-architecture checkpoint, its
+# config from the config.json beside it, and run the batch-vs-decode check.
+fn _llama_run(path): i64 {
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    var params = anuk_llama_import(path, 0, cfg);           # mmap; full context
+    if (params == 0) { _anuk_eput("llama: import failed\n"); return 1; }
+    anuk_llama_describe(cfg);
+    return _anuk_run_check_m("llama", "safetensors", cfg, params, 8);
 }
 
 # `gpt2-gguf <model.gguf>` — the same check through the GGUF door (KV-driven
@@ -591,6 +607,19 @@ fn main(): i64 {
     if (streq(cmd, "gpt2-oracle") == 1) {
         if (_need(4, "anukulana: gpt2-oracle needs <model.safetensors> <fixture.bin>\n") == 0) { return 1; }
         return anuk_gpt2_oracle(argv(2), argv(3));
+    }
+    if (streq(cmd, "llama") == 1) {
+        if (_need(3, "anukulana: llama needs <model.safetensors> (config.json beside it)\n") == 0) { return 1; }
+        return _llama_run(argv(2));
+    }
+    if (streq(cmd, "llama-oracle") == 1) {
+        if (_need(4, "anukulana: llama-oracle needs <model.safetensors> <fixture.bin> [--f64]\n") == 0) { return 1; }
+        var lof = 0;
+        if (argc() > 4) {
+            if (streq(argv(4), "--f64") == 0) { _anuk_eput("anukulana: llama-oracle: unknown option\n"); return 1; }
+            lof = 1;
+        }
+        return anuk_llama_oracle(argv(2), argv(3), lof);
     }
     if (streq(cmd, "gpt2-lora") == 1) {
         if (_need(3, "anukulana: gpt2-lora needs a <model.safetensors>\n") == 0) { return 1; }

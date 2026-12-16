@@ -26,6 +26,16 @@ fn _orc_magic(): i64 { return 0x315849464B554E41; }   # bytes "ANUKFIX1" as LE u
 # (fp32-rounding scale, as predicted). Gate = 1e-5 — 10x above measured.
 fn ORACLE_GATE_MAXREL(): i64 { return f64_div(f64_from(1), f64_from(100000)); }   # 1e-5
 
+# The llama gates (1.8.x), measured on 2026-12-15 against the fixtures
+# tests/oracle/gen_llama_fixture.py writes, SmolLM2-135M / TinyLlama-1.1B:
+# - HF in float32 (llama_oracle_v1.bin, tinyllama_oracle_v1.bin): last-row maxrel 1.69e-5 /
+#   1.93e-5, worst of 3. Over 30 / 22 layers HF's fp32 rounding (its RoPE, RMSNorm and
+#   softmax stay fp32) passes GPT-2's 1e-5, so this gate is 1e-4, 5x above the worst.
+fn ORACLE_GATE_MAXREL_LLAMA(): i64 { return f64_div(f64_from(1), f64_from(10000)); }   # 1e-4
+# - HF in float64 throughout (the *_f64_v1.bin fixtures, `llama-oracle --f64`): last-row
+#   maxrel 6.1e-14 / 1.9e-13, f64 round-off. Gate 1e-11.
+fn ORACLE_GATE_MAXREL_F64(): i64 { return f64_div(f64_from(1), f64_from(100000000000)); }   # 1e-11
+
 fn _orc_abs(x): i64 {
     if (f64_lt(x, f64_from(0)) == 1) { return f64_neg(x); }
     return x;
@@ -84,6 +94,18 @@ fn anuk_gpt2_oracle(model_path, fix_path): i64 {
     var cfg = alloc(64);
     var params = anuk_gpt2_import(model_path, 12, 0, cfg);   # full context (1.5.1)
     if (params == 0) { _anuk_eput("oracle: import failed (open / infer / pack)\n"); return 1; }
+    return _orc_gate(fb, ns, T, Vf, cfg, params, ORACLE_GATE_MAXREL());
+}
+
+# Score an imported model against a fixture read by _orc_read_fixture (fb, its n_seqs ns,
+# uniform T and V Vf): the argmax at every position and the last row's maxrel against
+# `gate`, printed per sequence, then the RESULT line. Shared by gpt2-oracle and
+# llama-oracle (1.8.x). A gate below 1e-9 prints its figures to 15 decimals.
+# Returns 0 iff every sequence passes.
+fn _orc_gate(fb, ns, T, Vf, cfg, params, gate): i64 {
+    var dg = 9;
+    var dgg = 6;
+    if (f64_lt(gate, f64_div(f64_from(1), f64_from(1000000000))) == 1) { dg = 15; dgg = 15; }
     var V = ru_cfg_v(cfg);
     if (V != Vf) {
         _anuk_eput("oracle: vocab mismatch — model V="); _anuk_eput_int(V);
@@ -96,7 +118,6 @@ fn anuk_gpt2_oracle(model_path, fix_path): i64 {
     _anuk_sput(" | fixture seqs="); _anuk_puti(ns);
     _anuk_sput(" T="); _anuk_puti(T); _anuk_sput("\n");
     var Lb = alloc(T * V * 8);
-    var gate = ORACLE_GATE_MAXREL();
     var fails = 0;
     var off = 16;
     var s = 0;
@@ -140,8 +161,8 @@ fn anuk_gpt2_oracle(model_path, fix_path): i64 {
         _anuk_sput(": argmax mismatches "); _anuk_puti(amfail);
         _anuk_sput("/"); _anuk_puti(T);
         _anuk_sput("  NaN "); _anuk_puti(nans);
-        _anuk_sput("  last-row maxabs "); fmt_float(maxabs, 9);
-        _anuk_sput("  maxrel "); fmt_float(maxrel, 9);
+        _anuk_sput("  last-row maxabs "); fmt_float(maxabs, dg);
+        _anuk_sput("  maxrel "); fmt_float(maxrel, dg);
         var ok = 1;
         if (amfail != 0) { ok = 0; }
         if (nans != 0) { ok = 0; }
@@ -153,7 +174,7 @@ fn anuk_gpt2_oracle(model_path, fix_path): i64 {
     }
     if (fails == 0) {
         _anuk_sput("RESULT: HF-fidelity gate PASS (argmax exact at every position; maxrel <= ");
-        fmt_float(gate, 6);
+        fmt_float(gate, dgg);
         _anuk_sput(")\n");
         return 0;
     }

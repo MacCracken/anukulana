@@ -118,6 +118,107 @@ jobs:
       - name: Text in, text out (HF transformers' greedy continuations, id for id)
         run: make text-gate GPT2_MODEL="$GPT2_MODEL"
 
+  llama:
+    # 1.8.x: the llama-architecture door on SmolLM2-135M (Apache-2.0), against the two
+    # committed HF fixtures (float32: maxrel <= 1e-4; float64 throughout: <= 1e-11).
+    name: llama (SmolLM2-135M, real checkpoint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      LLAMA_REPO: HuggingFaceTB/SmolLM2-135M
+      LLAMA_REV: 93efa2f097d58c2a74874c7e644dbc9b0cee75a2      # main as of 2026-12-15
+      LLAMA_SHA256: 80521b40281d6ce74e35c9282c22539e75aa0ac8578892b2a59955ef78d55da1
+      LLAMA_CONFIG_SHA256: 1d556eab73b69c7f11f64c557a2f9c6f440bd4c6b89bb2584a6b498c92603843
+      LLAMA_MODEL: ${{ github.workspace }}/models/smollm2-135m/model.safetensors
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Cyrius toolchain
+        run: |
+          set -e
+          CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
+          echo "Installing Cyrius $CYRIUS_VERSION"
+          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
+            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
+
+      - name: Resolve dependencies
+        run: |
+          rm -rf lib
+          mkdir lib
+          cyrius deps
+
+      - name: Cache the checkpoint
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: models/smollm2-135m
+          key: smollm2-135m-safetensors-${{ env.LLAMA_SHA256 }}
+
+      - name: Fetch the checkpoint + config.json (pinned revision, sha256-checked)
+        run: |
+          set -e
+          dir="$(dirname "$LLAMA_MODEL")"
+          mkdir -p "$dir"
+          for f in model.safetensors config.json; do
+            [ -f "$dir/$f" ] || curl -sSfL --retry 3 -o "$dir/$f" \
+              "https://huggingface.co/$LLAMA_REPO/resolve/$LLAMA_REV/$f"
+          done
+          echo "$LLAMA_SHA256  $LLAMA_MODEL" | sha256sum -c -
+          echo "$LLAMA_CONFIG_SHA256  $dir/config.json" | sha256sum -c -
+
+      - name: llama HF-fidelity gates + import / batch == decode
+        run: make llama-fidelity LLAMA_MODEL="$LLAMA_MODEL"
+
+  tinyllama:
+    # 1.8.x: the llama door at scale, with an untied head: TinyLlama-1.1B (Apache-2.0, f32,
+    # 4.4 GB), against its two committed HF fixtures. Peak memory is about 13 GB (8.8 GB of f64
+    # params plus the mapped file, whose pages are reclaimable). The checkpoint is fetched each
+    # run, not cached: one 4.4 GB entry would take most of the Actions cache quota.
+    name: llama at scale (TinyLlama-1.1B, real checkpoint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TL_REPO: TinyLlama/TinyLlama-1.1B-intermediate-step-1431k-3T
+      TL_REV: 59f6f375b26bde864a6ca194a9a3044570490064
+      TL_SHA256: 9dc1c1a8c6b29e153dea7aaf2ed6c4d242163489add0e7c14c23889745437be4
+      TL_CONFIG_SHA256: 7ef24df4204405995b8a3936355171b0d80f64fc3bc0ca5991158eaa5c75de50
+      TL_MODEL: ${{ github.workspace }}/models/tinyllama-1.1b/model.safetensors
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Cyrius toolchain
+        run: |
+          set -e
+          CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
+          echo "Installing Cyrius $CYRIUS_VERSION"
+          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
+            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
+
+      - name: Resolve dependencies
+        run: |
+          rm -rf lib
+          mkdir lib
+          cyrius deps
+
+      - name: Fetch the checkpoint + config.json (pinned revision, sha256-checked)
+        run: |
+          set -e
+          dir="$(dirname "$TL_MODEL")"
+          mkdir -p "$dir"
+          for f in model.safetensors config.json; do
+            curl -sSfL --retry 3 -o "$dir/$f" "https://huggingface.co/$TL_REPO/resolve/$TL_REV/$f"
+          done
+          echo "$TL_SHA256  $TL_MODEL" | sha256sum -c -
+          echo "$TL_CONFIG_SHA256  $dir/config.json" | sha256sum -c -
+
+      - name: TinyLlama HF-fidelity gates + import / batch == decode
+        run: make tinyllama-fidelity TINYLLAMA_MODEL="$TL_MODEL"
+
   gguf:
     name: GGUF door (F32, legacy block types, K-quants)
     runs-on: ubuntu-latest

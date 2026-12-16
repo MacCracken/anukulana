@@ -1,0 +1,514 @@
+# tests/tcyr/llama.tcyr — 1.8.x: the llama import (HF safetensors door), self-contained.
+#
+# - anuk_llama_cfg reads config.json into rupantara's extended descriptor, and refuses
+#   what it can't map (another model_type or activation, biases, rope_scaling, an eps that
+#   is not 1/N, a non-integral rope_theta, an odd head dimension);
+# - _llama_col is the inverse of HF's rotate_half permutation, worked by hand;
+# - a tiny llama written as HF lays it out ([out, in] projections, half-split RoPE rows)
+#   imports, and rupantara's forward over it equals an in-test forward that follows HF's
+#   modeling_llama literally — rotate_half on the UNpermuted weights, x W^T, repeat_kv —
+#   within 1e-9. That reference never touches the importer's permutation or transposes,
+#   so it is an external check on both. Two models: tied MQA, and untied GQA at base
+#   500000 and eps 1e-6.
+# - decode == batch on the import; a missing or mis-shaped tensor is refused by name.
+include "src/lib.cyr"
+include "lib/assert.cyr"
+
+include "tests/common.cyr"
+
+# deterministic values in [-0.5, 0.5) * scale
+fn _lf(p, n, seed, scale): i64 {
+    var i = 0;
+    while (i < n) {
+        var m = ((i * 7919 + seed * 104729 + 13) % 1000) - 500;
+        store64(p + i * 8, f64_mul(f64_div(f64_from(m), f64_from(1000)), scale));
+        i = i + 1;
+    }
+    return 0;
+}
+# norm gains near 1
+fn _lg(p, n, seed): i64 {
+    _lf(p, n, seed, f64_div(f64_from(1), f64_from(5)));
+    var i = 0;
+    while (i < n) { store64(p + i * 8, f64_add(load64(p + i * 8), f64_from(1))); i = i + 1; }
+    return 0;
+}
+
+# ---- config.json texts, built from short pieces (lint keeps lines <= 120) ----------
+fn _c2(a, b): i64 {
+    var na = strlen(a);
+    var nb = strlen(b);
+    var o = alloc(na + nb + 1);
+    memcpy(o, a, na);
+    memcpy(o + na, b, nb + 1);
+    return o;
+}
+fn _c3(a, b, c): i64 { return _c2(_c2(a, b), c); }
+# a minimal llama config: V 5, C 4, 2 heads, 1 layer, F 6, then `extra` (starts with ", " or
+# is "", and closes nothing: the closing brace is added here)
+fn _mini(extra): i64 {
+    return _c3(_c2("{\"model_type\": \"llama\", \"vocab_size\": 5, \"hidden_size\": 4, ",
+        "\"num_attention_heads\": 2, \"num_hidden_layers\": 1, \"intermediate_size\": 6"), extra, "}");
+}
+fn _mini8(extra): i64 { return _mini(_c2(", \"max_position_embeddings\": 8", extra)); }
+
+# ---- config.json -> descriptor ----------------------------------------------------
+fn _cfgx(text, T_run): i64 {
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    return anuk_llama_cfg(text, cfg, T_run);
+}
+
+fn test_llama_cfg(): i64 {
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    var t = _c3(_c3("{\"model_type\": \"llama\", \"hidden_act\": \"silu\", \"vocab_size\": 49152, ",
+        "\"hidden_size\": 576, \"num_attention_heads\": 9, \"num_key_value_heads\": 3, ",
+        "\"num_hidden_layers\": 30, \"intermediate_size\": 1536, \"max_position_embeddings\": 8192, "),
+      "\"rms_norm_eps\": 1e-05, \"rope_theta\": 100000, \"tie_word_embeddings\": true, ",
+      "\"attention_bias\": false, \"rope_scaling\": null}");
+    assert_eq(anuk_llama_cfg(t, cfg, 0), 0, "SmolLM2-135M's config.json maps");
+    assert_eq(ru_cfg_v(cfg), 49152, "V");
+    assert_eq(ru_cfg_c(cfg), 576, "C");
+    assert_eq(ru_cfg_t(cfg), 8192, "T = max_position_embeddings");
+    assert_eq(ru_cfg_nh(cfg), 9, "heads");
+    assert_eq(ru_cfg_nkv(cfg), 3, "K/V heads");
+    assert_eq(ru_cfg_nl(cfg), 30, "layers");
+    assert_eq(ru_cfg_f(cfg), 1536, "F = intermediate_size");
+    assert_eq(ru_cfg_bias(cfg), 0, "no attention biases");
+    assert_eq(ru_cfg_norm_kind(cfg), 1, "RMSNorm");
+    assert_eq(ru_cfg_norm_eps_inv(cfg), 100000, "eps 1e-05 -> 1/100000");
+    assert_eq(ru_cfg_pos_kind(cfg), 1, "RoPE");
+    assert_eq(ru_cfg_rope_base(cfg), 100000, "rope_theta");
+    assert_eq(ru_cfg_mlp_kind(cfg), 1, "SwiGLU");
+    assert_eq(ru_cfg_head_kind(cfg), 0, "tie_word_embeddings true -> tied head");
+    assert_eq(ru_cfg_check(cfg), RU_OK(), "rupantara accepts it");
+    assert_eq(anuk_llama_cfg(t, cfg, 64), 0, "T_run");
+    assert_eq(ru_cfg_t(cfg), 64, "T_run sets the context");
+    # TinyLlama's form: a float rope_theta, no tie key (HF's default: untied), eps 1e-5
+    var u = _c3(_c2("{\"model_type\": \"llama\", \"vocab_size\": 32000, \"hidden_size\": 2048, ",
+        "\"num_attention_heads\": 32, \"num_key_value_heads\": 4, \"num_hidden_layers\": 22, "),
+      "\"intermediate_size\": 5632, \"max_position_embeddings\": 2048, ",
+      "\"rms_norm_eps\": 1e-05, \"rope_theta\": 10000.0}");
+    assert_eq(anuk_llama_cfg(u, cfg, 0), 0, "TinyLlama's config.json maps");
+    assert_eq(ru_cfg_rope_base(cfg), 10000, "rope_theta 10000.0 -> 10000");
+    assert_eq(ru_cfg_head_kind(cfg), 1, "no tie_word_embeddings -> untied (LlamaConfig's default)");
+    assert_eq(anuk_llama_cfg(_mini8(", \"rms_norm_eps\": 1e-06"), cfg, 0), 0, "a minimal config maps");
+    assert_eq(ru_cfg_norm_eps_inv(cfg), 1000000, "eps 1e-06 -> 1/1000000");
+    assert_eq(ru_cfg_nkv(cfg), 2, "no num_key_value_heads -> MHA");
+    assert_eq(ru_cfg_rope_base(cfg), 10000, "no rope_theta -> 10000");
+    assert_eq(anuk_llama_cfg(_mini8(""), cfg, 0), 0, "no rms_norm_eps maps");
+    assert_eq(ru_cfg_norm_eps_inv(cfg), 1000000, "no rms_norm_eps -> LlamaConfig's 1e-6");
+    # refusals
+    assert_eq(_cfgx(0, 0), 0 - 1, "no config.json refused");
+    assert_eq(_cfgx("{not json", 0), 0 - 1, "invalid JSON refused");
+    var mis = _c2("{\"model_type\": \"mistral\", \"vocab_size\": 5, \"hidden_size\": 4, \"num_attention_heads\": 2, ",
+      "\"num_hidden_layers\": 1, \"intermediate_size\": 6, \"max_position_embeddings\": 8}");
+    assert_eq(_cfgx(mis, 0), 0 - 1, "model_type mistral refused");
+    assert_eq(_cfgx(_mini8(", \"hidden_act\": \"gelu\""), 0), 0 - 1, "hidden_act gelu refused");
+    assert_eq(_cfgx(_mini8(", \"attention_bias\": true"), 0), 0 - 1, "attention_bias refused");
+    assert_eq(_cfgx(_mini8(", \"mlp_bias\": true"), 0), 0 - 1, "mlp_bias refused");
+    assert_eq(_cfgx(_mini8(", \"rope_scaling\": {\"type\": \"linear\", \"factor\": 2.0}"), 0), 0 - 1,
+      "rope_scaling refused");
+    assert_eq(_cfgx(_mini8(", \"rms_norm_eps\": 3e-05"), 0), 0 - 1, "eps 3e-05 (not 1/N) refused");
+    assert_eq(_cfgx(_mini8(", \"rope_theta\": 10000.5"), 0), 0 - 1, "rope_theta 10000.5 refused");
+    var odd = _c2("{\"model_type\": \"llama\", \"vocab_size\": 5, \"hidden_size\": 6, \"num_attention_heads\": 2, ",
+      "\"num_hidden_layers\": 1, \"intermediate_size\": 6, \"max_position_embeddings\": 8}");
+    assert_eq(_cfgx(odd, 0), 0 - 1, "head dimension 3 (odd) refused");
+    assert_eq(_cfgx(_mini8(", \"head_dim\": 4"), 0), 0 - 1, "head_dim != hidden_size / heads refused");
+    assert_eq(_cfgx(_mini8(", \"num_key_value_heads\": 3"), 0), 0 - 1, "heads not a multiple of K/V heads refused");
+    assert_eq(_cfgx(_mini(""), 0), 0 - 1, "no max_position_embeddings refused");
+    assert_eq(_cfgx(_mini8(", \"tie_word_embeddings\": 1"), 0), 0 - 1, "a non-boolean tie_word_embeddings refused");
+    return 0;
+}
+
+# ---- the RoPE permutation, by hand -------------------------------------------------
+fn test_llama_col(): i64 {
+    # one head of hd = 4: HF rows [x0 x1 | y0 y1] (half-split) -> columns x0 y0 x1 y1
+    assert_eq(_llama_col(0, 1, 4), 0, "hd 4: HF row 0 (pair 0, first) -> column 0");
+    assert_eq(_llama_col(1, 1, 4), 2, "hd 4: HF row 1 (pair 1, first) -> column 2");
+    assert_eq(_llama_col(2, 1, 4), 1, "hd 4: HF row 2 (pair 0, second) -> column 1");
+    assert_eq(_llama_col(3, 1, 4), 3, "hd 4: HF row 3 (pair 1, second) -> column 3");
+    # second head of two at hd = 6 starts at 6
+    assert_eq(_llama_col(6 + 4, 2, 12), 6 + 3, "2 heads, hd 6: head 1's HF row 4 -> its column 3");
+    assert_eq(_llama_col(5, 0, 12), 5, "no heads: no permutation");
+    var seen = alloc(64 * 8);
+    var i = 0;
+    while (i < 64) { store64(seen + _llama_col(i, 4, 64) * 8, load64(seen + _llama_col(i, 4, 64) * 8) + 1); i = i + 1; }
+    var ok = 1;
+    i = 0;
+    while (i < 64) { if (load64(seen + i * 8) != 1) { ok = 0; } i = i + 1; }
+    assert_eq(ok, 1, "4 heads of 16: every column hit exactly once (a permutation)");
+    return 0;
+}
+
+# ---- the blocked transposing copy, against a per-element reference ----------------------
+# out = 150 rows is two full blocks of 64 and a partial one of 22; every destination value
+# is checked, after a sentinel fill, with and without the RoPE permutation.
+fn _tcopy_case(out, nin, nheads, name): i64 {
+    var W = t_alloc(out * nin);
+    _lf(W, out * nin, out + nin + nheads, f64_from(1));
+    var w = _stw_new();
+    _stw_add(w, "w", W, _shp2(out, nin), 2);
+    var lp = alloc(8);
+    var r = st_open(_stw_finish(w, lp), load64(lp));
+    var dst = t_alloc(out * nin);
+    var i = 0;
+    while (i < out * nin) { store64(dst + i * 8, f64_from(12345)); i = i + 1; }
+    assert_eq(_llama_copy_t(_gsrc(GSRC_ST(), r), "w", dst, out, nin, nheads, _llama_tscratch(nin)), 0, name);
+    var bad = 0;
+    var rr = 0;
+    while (rr < out) {
+        var c = _llama_col(rr, nheads, out);
+        var k = 0;
+        while (k < nin) {
+            if (load64(dst + (k * out + c) * 8) != load64(W + (rr * nin + k) * 8)) { bad = bad + 1; }
+            k = k + 1;
+        }
+        rr = rr + 1;
+    }
+    assert_eq(bad, 0, name);
+    return 0;
+}
+
+fn test_llama_copy_blocks(): i64 {
+    _tcopy_case(150, 7, 0, "blocked copy, 150 x 7, no permutation: every value in place");
+    _tcopy_case(150, 7, 5, "blocked copy, 150 x 7, 5 heads of 30: every value in place");
+    _tcopy_case(64, 3, 2, "blocked copy, exactly one block");
+    _tcopy_case(1, 9, 0, "blocked copy, one row");
+    return 0;
+}
+
+# ---- a tiny llama in HF's layout -----------------------------------------------------
+# hf: +0 V +8 C +16 nh +24 nkv +32 NL +40 F +48 T +56 tie +64 base(f64) +72 eps(f64)
+#     +80 emb +88 lnf +96 head +104 layer table (NL x 9 pointers: ln1 Wq Wk Wv Wo ln2 Wg Wu Wd)
+fn _hf_new(V, C, nh, nkv, NL, F, T, tie, base, epsn, seed): i64 {
+    var hf = alloc(104 + NL * 72);
+    store64(hf, V); store64(hf + 8, C); store64(hf + 16, nh); store64(hf + 24, nkv);
+    store64(hf + 32, NL); store64(hf + 40, F); store64(hf + 48, T); store64(hf + 56, tie);
+    store64(hf + 64, f64_from(base));
+    store64(hf + 72, f64_div(f64_from(1), f64_from(epsn)));
+    var Ckv = nkv * (C / nh);
+    var w = f64_from(1);
+    var e = t_alloc(V * C); _lf(e, V * C, seed, w); store64(hf + 80, e);
+    var g = t_alloc(C); _lg(g, C, seed + 1); store64(hf + 88, g);
+    var hm = t_alloc(V * C); _lf(hm, V * C, seed + 2, w); store64(hf + 96, hm);
+    var L = 0;
+    while (L < NL) {
+        var b = hf + 104 + L * 72;
+        var s = seed + 10 + L * 20;
+        var p = t_alloc(C); _lg(p, C, s); store64(b, p);
+        p = t_alloc(C * C); _lf(p, C * C, s + 1, w); store64(b + 8, p);
+        p = t_alloc(Ckv * C); _lf(p, Ckv * C, s + 2, w); store64(b + 16, p);
+        p = t_alloc(Ckv * C); _lf(p, Ckv * C, s + 3, w); store64(b + 24, p);
+        p = t_alloc(C * C); _lf(p, C * C, s + 4, w); store64(b + 32, p);
+        p = t_alloc(C); _lg(p, C, s + 5); store64(b + 40, p);
+        p = t_alloc(F * C); _lf(p, F * C, s + 6, w); store64(b + 48, p);
+        p = t_alloc(F * C); _lf(p, F * C, s + 7, w); store64(b + 56, p);
+        p = t_alloc(C * F); _lf(p, C * F, s + 8, w); store64(b + 64, p);
+        L = L + 1;
+    }
+    return hf;
+}
+
+# The model as an F64 safetensors blob with HF's names and [out, in] shapes. skip: a
+# tensor name to leave out (0 = none); badf: 1 writes up_proj one row too tall.
+fn _hf_st(hf, out_len, skip, badf): i64 {
+    var V = load64(hf); var C = load64(hf + 8); var nh = load64(hf + 16); var nkv = load64(hf + 24);
+    var NL = load64(hf + 32); var F = load64(hf + 40);
+    var Ckv = nkv * (C / nh);
+    var w = _stw_new();
+    _stw_add(w, "model.embed_tokens.weight", load64(hf + 80), _shp2(V, C), 2);
+    var L = 0;
+    while (L < NL) {
+        var b = hf + 104 + L * 72;
+        _stw_add(w, _llama_name(alloc(96), L, "input_layernorm.weight"), load64(b), _shp1(C), 1);
+        _stw_add(w, _llama_name(alloc(96), L, "self_attn.q_proj.weight"), load64(b + 8), _shp2(C, C), 2);
+        _stw_add(w, _llama_name(alloc(96), L, "self_attn.k_proj.weight"), load64(b + 16), _shp2(Ckv, C), 2);
+        _stw_add(w, _llama_name(alloc(96), L, "self_attn.v_proj.weight"), load64(b + 24), _shp2(Ckv, C), 2);
+        _stw_add(w, _llama_name(alloc(96), L, "self_attn.o_proj.weight"), load64(b + 32), _shp2(C, C), 2);
+        _stw_add(w, _llama_name(alloc(96), L, "post_attention_layernorm.weight"), load64(b + 40), _shp1(C), 1);
+        _stw_add(w, _llama_name(alloc(96), L, "mlp.gate_proj.weight"), load64(b + 48), _shp2(F, C), 2);
+        var upname = _llama_name(alloc(96), L, "mlp.up_proj.weight");
+        var upr = F;
+        if (badf == 1) { upr = F + 1; }
+        var up = load64(b + 56);
+        if (badf == 1) { up = t_alloc((F + 1) * C); }
+        var keep = 1;
+        if (skip != 0) { if (streq(upname, skip) == 1) { keep = 0; } }
+        if (keep == 1) { _stw_add(w, upname, up, _shp2(upr, C), 2); }
+        _stw_add(w, _llama_name(alloc(96), L, "mlp.down_proj.weight"), load64(b + 64), _shp2(C, F), 2);
+        L = L + 1;
+    }
+    _stw_add(w, "model.norm.weight", load64(hf + 88), _shp1(C), 1);
+    if (load64(hf + 56) == 0) { _stw_add(w, "lm_head.weight", load64(hf + 96), _shp2(V, C), 2); }
+    return _stw_finish(w, out_len);
+}
+
+# y[t][o] = sum_i W[o][i] x[t][i]: HF's nn.Linear, W [out, nin].
+fn _hf_lin(x, W, y, T, out, nin): i64 {
+    var t = 0;
+    while (t < T) {
+        var o = 0;
+        while (o < out) {
+            var s = f64_from(0);
+            var i = 0;
+            while (i < nin) {
+                s = f64_add(s, f64_mul(load64(W + (o * nin + i) * 8), load64(x + (t * nin + i) * 8)));
+                i = i + 1;
+            }
+            store64(y + (t * out + o) * 8, s);
+            o = o + 1;
+        }
+        t = t + 1;
+    }
+    return 0;
+}
+# HF's LlamaRMSNorm over rows: y = g * x / sqrt(mean(x^2) + eps).
+fn _hf_rms(x, g, y, T, C, eps): i64 {
+    var t = 0;
+    while (t < T) {
+        var ss = f64_from(0);
+        var i = 0;
+        while (i < C) { var v = load64(x + (t * C + i) * 8); ss = f64_add(ss, f64_mul(v, v)); i = i + 1; }
+        var r = f64_div(f64_from(1), f64_sqrt(f64_add(f64_div(ss, f64_from(C)), eps)));
+        i = 0;
+        while (i < C) {
+            store64(y + (t * C + i) * 8, f64_mul(load64(g + i * 8), f64_mul(load64(x + (t * C + i) * 8), r)));
+            i = i + 1;
+        }
+        t = t + 1;
+    }
+    return 0;
+}
+# HF's apply_rotary_pos_emb on X (T, nheads*hd): rotate_half pairs (j, j + hd/2) of each
+# head by t * base^(-2j/hd), with the builtin cos / sin.
+fn _hf_rope(X, T, nheads, hd, base): i64 {
+    var half = hd / 2;
+    var t = 0;
+    while (t < T) {
+        var h = 0;
+        while (h < nheads) {
+            var j = 0;
+            while (j < half) {
+                var th = f64_pow(base, f64_div(f64_from(0 - 2 * j), f64_from(hd)));
+                var ang = f64_mul(f64_from(t), th);
+                var c = f64_cos(ang); var s = f64_sin(ang);
+                var p = X + (t * nheads * hd + h * hd + j) * 8;
+                var a = load64(p); var b = load64(p + half * 8);
+                store64(p, f64_sub(f64_mul(a, c), f64_mul(b, s)));
+                store64(p + half * 8, f64_add(f64_mul(b, c), f64_mul(a, s)));
+                j = j + 1;
+            }
+            h = h + 1;
+        }
+        t = t + 1;
+    }
+    return 0;
+}
+fn _hf_sig(z): i64 { return f64_div(f64_from(1), f64_add(f64_from(1), f64_exp(f64_sub(f64_from(0), z)))); }
+
+# LlamaForCausalLM's forward, followed literally on HF's own layout: logits (T x V).
+fn _hf_forward(hf, toks, T, logits): i64 {
+    var V = load64(hf); var C = load64(hf + 8); var nh = load64(hf + 16); var nkv = load64(hf + 24);
+    var NL = load64(hf + 32); var F = load64(hf + 40);
+    var base = load64(hf + 64); var eps = load64(hf + 72);
+    var hd = C / nh;
+    var Ckv = nkv * hd;
+    var rep = nh / nkv;
+    var x = t_alloc(T * C); var h = t_alloc(T * C);
+    var q = t_alloc(T * C); var k = t_alloc(T * Ckv); var v = t_alloc(T * Ckv);
+    var att = t_alloc(T * C); var y = t_alloc(T * C);
+    var g = t_alloc(T * F); var u = t_alloc(T * F); var sc = t_alloc(T);
+    var emb = load64(hf + 80);
+    var t = 0;
+    while (t < T) {
+        var i = 0;
+        while (i < C) { store64(x + (t * C + i) * 8, load64(emb + (load64(toks + t * 8) * C + i) * 8)); i = i + 1; }
+        t = t + 1;
+    }
+    var scale = f64_div(f64_from(1), f64_sqrt(f64_from(hd)));
+    var L = 0;
+    while (L < NL) {
+        var b = hf + 104 + L * 72;
+        _hf_rms(x, load64(b), h, T, C, eps);
+        _hf_lin(h, load64(b + 8), q, T, C, C);
+        _hf_lin(h, load64(b + 16), k, T, Ckv, C);
+        _hf_lin(h, load64(b + 24), v, T, Ckv, C);
+        _hf_rope(q, T, nh, hd, base);
+        _hf_rope(k, T, nkv, hd, base);
+        var hh = 0;
+        while (hh < nh) {
+            var kh = hh / rep;                       # repeat_kv
+            t = 0;
+            while (t < T) {
+                var mx = f64_from(0);
+                var uu = 0;
+                while (uu <= t) {
+                    var d = f64_from(0);
+                    var j = 0;
+                    while (j < hd) {
+                        var qv = load64(q + (t * C + hh * hd + j) * 8);
+                        d = f64_add(d, f64_mul(qv, load64(k + (uu * Ckv + kh * hd + j) * 8)));
+                        j = j + 1;
+                    }
+                    d = f64_mul(d, scale);
+                    store64(sc + uu * 8, d);
+                    if ((uu == 0) || (f64_gt(d, mx) == 1)) { mx = d; }
+                    uu = uu + 1;
+                }
+                var den = f64_from(0);
+                uu = 0;
+                while (uu <= t) {
+                    var ex = f64_exp(f64_sub(load64(sc + uu * 8), mx));
+                    store64(sc + uu * 8, ex);
+                    den = f64_add(den, ex);
+                    uu = uu + 1;
+                }
+                var j2 = 0;
+                while (j2 < hd) {
+                    var acc = f64_from(0);
+                    uu = 0;
+                    while (uu <= t) {
+                        var pr = f64_div(load64(sc + uu * 8), den);
+                        acc = f64_add(acc, f64_mul(pr, load64(v + (uu * Ckv + kh * hd + j2) * 8)));
+                        uu = uu + 1;
+                    }
+                    store64(att + (t * C + hh * hd + j2) * 8, acc);
+                    j2 = j2 + 1;
+                }
+                t = t + 1;
+            }
+            hh = hh + 1;
+        }
+        _hf_lin(att, load64(b + 32), y, T, C, C);
+        var n = 0;
+        while (n < T * C) { store64(x + n * 8, f64_add(load64(x + n * 8), load64(y + n * 8))); n = n + 1; }
+        _hf_rms(x, load64(b + 40), h, T, C, eps);
+        _hf_lin(h, load64(b + 48), g, T, F, C);
+        _hf_lin(h, load64(b + 56), u, T, F, C);
+        n = 0;
+        while (n < T * F) {
+            var z = load64(g + n * 8);
+            store64(g + n * 8, f64_mul(f64_mul(z, _hf_sig(z)), load64(u + n * 8)));
+            n = n + 1;
+        }
+        _hf_lin(g, load64(b + 64), y, T, C, F);
+        n = 0;
+        while (n < T * C) { store64(x + n * 8, f64_add(load64(x + n * 8), load64(y + n * 8))); n = n + 1; }
+        L = L + 1;
+    }
+    _hf_rms(x, load64(hf + 88), h, T, C, eps);
+    var head = load64(hf + 96);
+    if (load64(hf + 56) == 1) { head = emb; }
+    _hf_lin(h, head, logits, T, V, C);
+    return 0;
+}
+
+# The largest |a - b| / max(|b|, 1) over n values, as f64.
+fn _maxrel(a, b, n): i64 {
+    var m = f64_from(0);
+    var i = 0;
+    while (i < n) {
+        var d = f64_sub(load64(a + i * 8), load64(b + i * 8));
+        if (f64_lt(d, f64_from(0)) == 1) { d = f64_neg(d); }
+        var den = load64(b + i * 8);
+        if (f64_lt(den, f64_from(0)) == 1) { den = f64_neg(den); }
+        if (f64_lt(den, f64_from(1)) == 1) { den = f64_from(1); }
+        var r = f64_div(d, den);
+        if (f64_gt(r, m) == 1) { m = r; }
+        i = i + 1;
+    }
+    return m;
+}
+
+fn _llama_case(dir, cfgtext, hf, name): i64 {
+    var V = load64(hf); var T = load64(hf + 48);
+    sys_mkdir(dir, 448);
+    var mpath = alloc(128); _gpt2_lit(mpath, dir); memcpy(mpath + strlen(dir), "/model.safetensors", 19);
+    var cpath = alloc(128); _gpt2_lit(cpath, dir); memcpy(cpath + strlen(dir), "/config.json", 13);
+    var lp = alloc(8);
+    var blob = _hf_st(hf, lp, 0, 0);
+    file_write_all(mpath, blob, load64(lp));
+    file_write_all(cpath, cfgtext, strlen(cfgtext));
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    var params = anuk_llama_import(mpath, 0, cfg);
+    assert_nonnull(params, name);
+    if (params == 0) { return 0; }
+    var toks = alloc(T * 8);
+    var i = 0;
+    while (i < T) { store64(toks + i * 8, (i * 5 + 3) % V); i = i + 1; }
+    var ours = t_alloc(T * V);
+    assert_eq(ru_model_fwd(cfg, params, toks, ours, 0), RU_OK(), "rupantara runs the import");
+    var ref = t_alloc(T * V);
+    _hf_forward(hf, toks, T, ref);
+    var mr = _maxrel(ours, ref, T * V);
+    assert_eq(f64_lt(mr, f64_div(f64_from(1), f64_from(1000000000))), 1, name);
+    var Lb = t_alloc(T * V);
+    assert_eq(anuk_decode_check_n(cfg, params, toks, T, Lb), 0, "decode == batch, bit for bit, on the import");
+    return 0;
+}
+
+fn test_llama_forward(): i64 {
+    # tied, MQA (2 query heads over 1 K/V head), hd 4, base 10000 as a float, eps 1e-5
+    var a = _c3(_c2("{\"model_type\": \"llama\", \"hidden_act\": \"silu\", \"vocab_size\": 11, ",
+        "\"hidden_size\": 8, \"num_attention_heads\": 2, \"num_key_value_heads\": 1, "),
+      "\"num_hidden_layers\": 2, \"intermediate_size\": 12, \"max_position_embeddings\": 6, ",
+      "\"rms_norm_eps\": 1e-05, \"rope_theta\": 10000.0, \"tie_word_embeddings\": true}");
+    _llama_case("/tmp/anuk_llama_a", a, _hf_new(11, 8, 2, 1, 2, 12, 6, 1, 10000, 100000, 41),
+      "tied MQA llama == HF's forward within 1e-9");
+    # untied, GQA (4 query heads over 2), hd 4, base 500000, eps 1e-6
+    var b = _c3(_c2("{\"model_type\": \"llama\", \"vocab_size\": 13, \"hidden_size\": 16, ",
+        "\"num_attention_heads\": 4, \"num_key_value_heads\": 2, \"num_hidden_layers\": 2, "),
+      "\"intermediate_size\": 20, \"max_position_embeddings\": 5, \"rms_norm_eps\": 1e-06, ",
+      "\"rope_theta\": 500000, \"tie_word_embeddings\": false}");
+    _llama_case("/tmp/anuk_llama_b", b, _hf_new(13, 16, 4, 2, 2, 20, 5, 0, 500000, 1000000, 77),
+      "untied GQA llama (base 500000, eps 1e-6) == HF's forward within 1e-9");
+    return 0;
+}
+
+fn test_llama_refusals(): i64 {
+    var hf = _hf_new(11, 8, 2, 1, 2, 12, 6, 0, 10000, 100000, 5);
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    var t = _c3("{\"model_type\": \"llama\", \"vocab_size\": 11, \"hidden_size\": 8, \"num_attention_heads\": 2, ",
+      "\"num_key_value_heads\": 1, \"num_hidden_layers\": 2, \"intermediate_size\": 12, ",
+      "\"max_position_embeddings\": 6}");
+    assert_eq(anuk_llama_cfg(t, cfg, 0), 0, "config maps");
+    var lp = alloc(8);
+    var np = ru_params_count(cfg);
+    var r = st_open(_hf_st(hf, lp, "model.layers.1.mlp.up_proj.weight", 0), load64(lp));
+    assert_eq(anuk_llama_pack(r, cfg, t_alloc(np)), 0 - 1, "a missing tensor is refused");
+    assert_streq(anuk_llama_bad_name(), "model.layers.1.mlp.up_proj.weight", "and named");
+    r = st_open(_hf_st(hf, lp, 0, 1), load64(lp));
+    assert_eq(anuk_llama_pack(r, cfg, t_alloc(np)), 0 - 2, "up_proj one row too tall is refused");
+    assert_streq(anuk_llama_bad_name(), "model.layers.0.mlp.up_proj.weight", "and named");
+    r = st_open(_hf_st(hf, lp, 0, 0), load64(lp));
+    var P = t_alloc(np);
+    var i = 0;
+    while (i < np) { store64(P + i * 8, f64_from(7)); i = i + 1; }
+    assert_eq(anuk_llama_pack(r, cfg, P), 0, "a complete file packs");
+    var z = 0;
+    var L = 0;
+    while (L < 2) {
+        var pb = P + ru_blk_base(cfg, L) * 8;
+        if (load64(pb + ru_o_ln1b(cfg) * 8) != 0) { z = z + 1; }
+        if (load64(pb + (ru_o_bfc(cfg) + 11) * 8) != 0) { z = z + 1; }
+        if (load64(pb + ru_o_bproj(cfg) * 8) != 0) { z = z + 1; }
+        if (load64(pb + (ru_o_b3(cfg) + 5) * 8) != 0) { z = z + 1; }
+        L = L + 1;
+    }
+    if (load64(ru_p_lnfb(P, cfg) + 7 * 8) != 0) { z = z + 1; }
+    assert_eq(z, 0, "bias and beta slots are written as zeros, whatever the buffer held");
+    return 0;
+}
+
+fn main(): i64 {
+    alloc_init();
+    test_llama_cfg();
+    test_llama_col();
+    test_llama_copy_blocks();
+    test_llama_forward();
+    test_llama_refusals();
+    return assert_summary();
+}
+
+var rc = main();
+sys_exit(rc);

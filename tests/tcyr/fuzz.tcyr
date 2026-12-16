@@ -478,6 +478,94 @@ fn _fz_gguf_quant(k, seed): i64 {
     return 0;
 }
 
+# ---- llama config.json (1.8.x): anuk_llama_cfg on mutated text ------------------------
+# The gate: no crash (each text ends flush against an unmapped page, NUL included, so a
+# read past it faults); every result is 0 or -1; and an accepted text always leaves a
+# descriptor rupantara accepts, with in-range kinds, eps and base.
+fn _fz_cat(a, b): i64 {
+    var na = strlen(a);
+    var nb = strlen(b);
+    var o = alloc(na + nb + 1);
+    memcpy(o, a, na);
+    memcpy(o + na, b, nb + 1);
+    return o;
+}
+fn _fz_llama_ok(cfg): i64 {
+    if (ru_cfg_check(cfg) != RU_OK()) { return 0; }
+    if (ru_cfg_head_kind(cfg) > 1) { return 0; }
+    if (ru_cfg_norm_eps_inv(cfg) < 1) { return 0; }
+    if (ru_cfg_rope_base(cfg) < 1) { return 0; }
+    if (ru_cfg_bias(cfg) != 0) { return 0; }
+    return 1;
+}
+fn test_fuzz_llama_config(): i64 {
+    var v = _fz_cat(_fz_cat(_fz_cat("{\"model_type\": \"llama\", \"hidden_act\": \"silu\", \"vocab_size\": 49152, ",
+          "\"hidden_size\": 576, \"num_attention_heads\": 9, \"num_key_value_heads\": 3, "),
+        "\"num_hidden_layers\": 30, \"intermediate_size\": 1536, \"max_position_embeddings\": 8192, "),
+      "\"rms_norm_eps\": 1e-05, \"rope_theta\": 100000, \"tie_word_embeddings\": true, \"rope_scaling\": null}");
+    var n = strlen(v);
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    var end = _fz_guard_end(n + 1);
+    assert_eq(anuk_llama_cfg(_fz_place(v, n + 1, end), cfg, 0), 0, "the valid seed config maps");
+    var work = alloc(n + 1);
+    var accepted = 0;
+    var rejected = 0;
+    var bad = 0;
+    _fz_seed(1808);
+    var round = 0;
+    while (round < 6000) {
+        memcpy(work, v, n + 1);
+        var mode = round % 3;
+        if (mode == 0) {                                   # 1-4 random bytes, NUL included
+            var m = 0;
+            var k = 1 + _fz_next() % 4;
+            while (m < k) { store8(work + (_fz_next() % n), _fz_next() & 0xFF); m = m + 1; }
+        } elif (mode == 1) {                               # rewrite 1-2 digits (sizes, eps, base)
+            var d = 0;
+            var tries = 0;
+            while ((d < 1 + (round % 2)) && (tries < 64)) {
+                var at = _fz_next() % n;
+                var ch = load8(work + at);
+                if ((ch >= 48) && (ch <= 57)) { store8(work + at, 48 + _fz_next() % 10); d = d + 1; }
+                tries = tries + 1;
+            }
+        } else {                                           # truncate
+            store8(work + (_fz_next() % (n + 1)), 0);
+        }
+        var len = strlen(work);
+        var rc = anuk_llama_cfg(_fz_place(work, len + 1, end), cfg, 0);
+        if (rc == 0) {
+            accepted = accepted + 1;
+            if (_fz_llama_ok(cfg) == 0) { bad = bad + 1; }
+        } elif (rc == (0 - 1)) {
+            rejected = rejected + 1;
+        } else {
+            bad = bad + 1;
+        }
+        round = round + 1;
+    }
+    assert_eq(accepted + rejected, 6000, "llama config fuzz: all 6k rounds returned 0 or -1");
+    assert_eq(bad, 0, "llama config fuzz: every accepted text gives a descriptor rupantara accepts");
+    assert_gt(accepted, 0, "llama config fuzz: some mutants still map (digit rewrites)");
+    assert_gt(rejected, 0, "llama config fuzz: some are refused");
+    # pure garbage, 1k rounds, length 0..200
+    var g = alloc(201);
+    round = 0;
+    var gbad = 0;
+    while (round < 1000) {
+        var gl = _fz_next() % 201;
+        var i = 0;
+        while (i < gl) { store8(g + i, 1 + _fz_next() % 255); i = i + 1; }
+        store8(g + gl, 0);
+        var grc = anuk_llama_cfg(_fz_place(g, gl + 1, end), cfg, 0);
+        if ((grc != 0) && (grc != (0 - 1))) { gbad = gbad + 1; }
+        if ((grc == 0) && (_fz_llama_ok(cfg) == 0)) { gbad = gbad + 1; }
+        round = round + 1;
+    }
+    assert_eq(gbad, 0, "llama config fuzz: 1k garbage texts return 0 or -1");
+    return 0;
+}
+
 fn main(): i64 {
     alloc_init();
     test_fuzz_safetensors();
@@ -485,6 +573,7 @@ fn main(): i64 {
     test_fuzz_gguf();
     test_fuzz_gguf_quant();
     test_fuzz_gguf_kquant();
+    test_fuzz_llama_config();
     return assert_summary();
 }
 

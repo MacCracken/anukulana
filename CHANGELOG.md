@@ -6,6 +6,119 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
+The llama architecture, through the Hugging Face safetensors door (roadmap 1.8.x, bites 1.8.a to
+1.8.c). A `LlamaForCausalLM` checkpoint imports onto rupantara 0.7's extended descriptor and runs.
+When HF also computes in float64, the forward matches HF's to f64 round-off: last-row maxrel
+6.1e-14 on SmolLM2-135M and 1.9e-13 on TinyLlama-1.1B, whose untied head and 1.1 billion
+parameters are the scale check. Every GPT-2 command's output is unchanged.
+
+### Added
+
+- **`llama <model.safetensors>`**: import a llama-architecture checkpoint, its config from the
+  `config.json` beside it, print the config, and run the forward against the KV-cache decode
+  (bit-identical on SmolLM2-135M).
+- **`llama-oracle <model.safetensors> <fixture.bin> [--f64]`**: the llama HF-fidelity gate. Argmax
+  must equal HF's at every position, and the last row's maxrel must be within the gate.
+- **`src/llama.cyr`**: `anuk_llama_cfg`, `anuk_llama_pack`, `anuk_llama_import`,
+  `anuk_llama_describe`, `anuk_llama_oracle`, `anuk_llama_cfg_bytes` (a llama `cfg` is
+  rupantara's 24-slot extended descriptor, 192 bytes) and `anuk_llama_bad_name`.
+  - **The config** comes from `config.json`; nothing is inferred from shapes. RMSNorm's eps maps
+    to rupantara's 1/N only when 1/N is exactly the parsed value. `rope_theta` may be an integer
+    or an integral float. `tie_word_embeddings` chooses the head, and HF's own defaults apply when
+    a key is absent (untied, eps 1e-6, base 10000, MHA).
+  - **Refused, with a message:** another `model_type` or activation, `attention_bias`,
+    `mlp_bias`, a non-null `rope_scaling`, an odd head dimension, a `head_dim` that disagrees,
+    an eps that is not 1/N.
+  - **The pack:**
+    - every projection is transposed from HF's `[out, in]` to rupantara's `[in, out]`;
+    - Wq and Wk rows are permuted from HF's half-split RoPE form to the interleaved pairs
+      rupantara rotates (HF row `h·hd + p·hd/2 + i` → column `h·hd + 2i + p`);
+    - W1 / W3 / W2 are `gate_proj` / `up_proj` / `down_proj`;
+    - the bias and RMSNorm beta slots are written as zeros;
+    - a missing or mis-shaped tensor is refused by name.
+- **The fixtures** (`tests/oracle/gen_llama_fixture.py`, a disposable venv). Both are
+  SmolLM2-135M (HuggingFaceTB, revision `93efa2f`, Apache-2.0), three 16-token sequences, in the
+  `ANUKFIX1` format.
+  - **`tests/fixtures/llama_oracle_v1.bin`: HF as people run it, in float32.** Measured: argmax
+    exact at all 48 positions, last-row maxrel 1.69e-5 worst of 3. Gated at 1e-4
+    (`ORACLE_GATE_MAXREL_LLAMA`).
+  - **`tests/fixtures/llama_oracle_f64_v1.bin` (`--f64`): HF in float64 throughout.** Measured:
+    last-row maxrel 6.1e-14 worst of 3 (maxabs 1.1e-13). Gated at 1e-11
+    (`ORACLE_GATE_MAXREL_F64`).
+  - **Why two.** The float32 gap failed GPT-2's 1e-5 on one sequence, so it was checked before
+    any gate moved. With HF's model in float64 the gap shrank only to about 1e-5 absolute. In the
+    installed transformers 5.27, three parts stay float32 whatever the model's dtype: RoPE's
+    cos/sin (`LlamaRotaryEmbedding.forward`), `LlamaRMSNorm` (it casts to float32) and eager
+    attention's softmax. With those three in float64 the gap is 6.1e-14. So anukulana computes
+    HF's math, and the float32 fixture's 1.7e-5 is HF's own rounding. Both fixtures regenerate
+    byte-identical.
+- **TinyLlama-1.1B, the scale and untied-head check (bite 1.8.c).** The checkpoint is
+  `TinyLlama/TinyLlama-1.1B-intermediate-step-1431k-3T`, revision `59f6f37`, the base model,
+  f32, 4.4 GB, Apache-2.0. Its config omits `rope_theta`, so the 10000 default is exercised too.
+  - **Its fixtures:** `tests/fixtures/tinyllama_oracle_v1.bin` and `tinyllama_oracle_f64_v1.bin`,
+    the same generator and sequences.
+  - **Measured:** 1,100,433,408 params, none NaN; batch == decode bit-identical; argmax exact at
+    all 48 positions (the smallest HF top-2 margin is 0.0073); last-row maxrel 1.93e-5 against HF
+    in float32 and 1.9e-13 against HF in float64 throughout. Both pass the SmolLM2 gates
+    unchanged.
+  - **Cost:** `llama` takes 20 s end to end, about 11 s of it the import; peak resident memory
+    is 13.0 GB (8.8 GB of f64 params plus the mapped file).
+- **`make llama-fidelity`** runs both gates and `llama` on `~/models/smollm2-135m`, and
+  **`make tinyllama-fidelity`** runs them on `~/models/tinyllama-1.1b`.
+- **`realweights.yml` gains two jobs, `llama` and `tinyllama`.** Each fetches its checkpoint and
+  `config.json` at the pinned revision, sha256-checked, and runs its make target. TinyLlama is
+  fetched each run, not cached. Neither job has run on GitHub yet.
+
+### Changed
+
+- **`src/oracle.cyr`:** the scoring half of `anuk_gpt2_oracle` is now `_orc_gate`, with the gate
+  as a parameter. GPT-2's gate is still 1e-5, and `gpt2-oracle`'s output is unchanged.
+- **`src/main.cyr`:** `_anuk_run_check` names its model, for `llama`'s report. GPT-2's report is
+  unchanged.
+
+### Performance
+
+- **The transposing copy is blocked:** 64 HF rows are read at once, then written out input by
+  input, so each input's stores for the block fall within one head's columns.
+  - **The win:** on TinyLlama-1.1B the import goes from 11.09 s to 10.64 s, 4 % (min of 3 runs
+    each, no overlap).
+  - **Unchanged:** the packed params' hash on both checkpoints.
+  - **Where the rest goes:** the import is compute-bound at about 9.4 ns a weight for the
+    per-element widen and copy, the rate the GPT-2 import already has. Page faults are not the
+    cost: a second pack into the same, already-faulted params, from the same mapping, takes
+    10.3 s.
+
+### Tests
+
+- **`tests/tcyr/llama.tcyr`, a new suite (71 assertions):**
+  - the config reader on SmolLM2's and TinyLlama's configs, the defaults, and 14 refusals;
+  - the RoPE permutation worked by hand, and a check that it is a permutation;
+  - **two synthetic llamas written in HF's layout:** tied MQA at base 10000 (as a float) and
+    eps 1e-5, and untied GQA at base 500000 and eps 1e-6. rupantara's forward over each import
+    equals, within 1e-9, a forward written in the test that follows HF's `modeling_llama`
+    literally: `rotate_half` on the unpermuted weights, `x Wᵀ`, `repeat_kv`. That reference
+    never uses the importer's permutation or transposes. Decode equals batch on both;
+  - a missing and a mis-shaped tensor refused by name, and the bias and beta slots zeroed
+    whatever the buffer held;
+  - **the blocked copy against a per-element reference:** 150 rows (two full blocks of 64 and a
+    partial one), with and without the permutation, every value checked after a sentinel fill;
+    also exactly one block, and one row. The forward tests could not catch a block bug, since
+    their matrices have fewer than 64 rows. A mutant that indexes a block's columns from the
+    block start fails exactly the two multi-block cases.
+- **Mutation.** Dropping the Q permutation, dropping the K permutation, or storing the
+  projections untransposed each fails the two forward assertions. On the real checkpoint,
+  dropping the Q permutation, or permuting Wk over the query heads, fails both fixtures on
+  every sequence.
+- **Fuzz (`tests/tcyr/fuzz.tcyr`, +6): `anuk_llama_cfg` on 7,000 mutated config texts.** The
+  rounds are byte mutations, digit rewrites (sizes, eps, base), truncations and 1,000 garbage
+  texts. Each text ends against an unmapped page, so an over-read faults. No crash; every result
+  is 0 or -1; every accepted text gives a descriptor rupantara accepts. The pack needs no fuzz of
+  its own: it reads through the already-fuzzed safetensors reader's bounds-checked ranges, and
+  writes only at offsets computed from the checked config.
+- **Every suite:** 768 passed (+77), on x86_64 and under qemu-aarch64. The 14 GPT-2 real-checkpoint
+  commands' outputs are identical to 1.6.2's.
+
+
 ## [1.7.0] - 2026-12-15
 
 Onto rupantara 0.7.1 (roadmap 1.7.x). rupantara's 0.7.x settled the API shape its 1.0 freezes;

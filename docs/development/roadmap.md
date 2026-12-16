@@ -133,6 +133,42 @@ missing is the mapping (the forward shipped in rupantara 0.7.0).
 - **Acceptance:** argmax-exact against the reference on the fixture; batch == decode; LoRA/QLoRA
   adapt over the import.
 
+**Decisions** (2026-12-15):
+- **The fidelity checkpoint is SmolLM2-135M** (`HuggingFaceTB/SmolLM2-135M`, Apache-2.0, revision
+  `93efa2f`, bf16, 269 MB).
+  - **Why it:** it is `LlamaForCausalLM` and small enough for a quick gate, and it exercises GQA
+    (9 query heads over 3 K/V heads), a non-default RoPE base (100000), the Hugging Face half-split
+    RoPE layout (`rope_interleaved: false`) and a tied head.
+  - **Its tokenizer** is a byte-level BPE in GPT-2's file format (`vocab.json` + `merges.txt`).
+- **The scale and untied-head checkpoint is TinyLlama-1.1B** (`TinyLlama/TinyLlama-1.1B-intermediate-
+  step-1431k-3T`, the base model, f32, 4.4 GB). It has an untied head, base 10000, GQA 32/4 and
+  22 layers; its params are 8.8 GB in f64.
+- **Staging:** both live under `~/models/<name>/` at a pinned revision, sha256-checked, as GPT-2
+  does.
+- **The fixture** is `tests/fixtures/llama_oracle_v1.bin`, the `ANUKFIX1` format unchanged, written by
+  `tests/oracle/gen_llama_fixture.py` in a disposable venv. HF loads the model in float32, over the
+  same bf16 → f32 weights anukulana widens to f64.
+- **The HF door's mapping:**
+  - **Transposes:** HF `nn.Linear` stores `[out, in]` and rupantara computes `x @ W` with
+    `W[in, out]`, so every projection is transposed. The embedding and the head are `[V, C]` on
+    both sides.
+  - **The RoPE permutation:** output column `h·hd + 2i + p` of Wq (Wk) takes HF row
+    `h·hd + p·hd/2 + i`, the inverse of HF's `convert_llama_weights_to_hf.py` permutation.
+  - **Config:** read from `config.json` beside the weights; nothing is inferred from shapes alone.
+
+**Bites:**
+
+| Bite | Content |
+|---|---|
+| 1.8.a ✅ | Stage SmolLM2-135M; generate and commit the HF fixture (two: HF in float32, and HF in float64 throughout) |
+| 1.8.b ✅ | The HF safetensors door: `config.json`, the extended `cfg`, the pack (transpose, RoPE permutation, zero biases, tied or untied head); `llama` (import + batch == decode) and `llama-oracle` (the fixture gate); a synthetic tiny-llama test whose permutation is checked against an in-test half-split forward |
+| 1.8.c ✅ | TinyLlama-1.1B: the untied head and the scale run; argmax-exact on its own fixture (two, as for SmolLM2) |
+| 1.8.d | The GGUF door: `llama.*` KVs and `blk.N.*` (GGUF stores Meta's interleaved layout, so no permutation); `llama-gguf`, and `llama-cross` (both doors bit-identical) |
+| 1.8.e | Quantized llama GGUF through the existing dequantizers, with the drift report |
+| 1.8.f | LoRA and QLoRA over a llama import |
+| 1.8.g | Persistence: `convert` and a `llama-load`, the extended `cfg` stored additively |
+| 1.8.h | Text: SmolLM2's tokenizer through akshara's GPT-2-format loader, if its pre-tokenizer matches |
+
 ## 1.x.x — later (unscheduled, demand-gated)
 
 - **Packed 4-bit and K-quant data in `convert`** — gated on tula 1.8's int4. 1.6.1 keeps Q8_0 packed

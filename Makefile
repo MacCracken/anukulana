@@ -6,6 +6,9 @@
 #   make bench   — import hot-path benchmarks (tests/anukulana.bcyr; docs/benchmarks.md)
 #   make text-gate — gpt2-text vs HF transformers' greedy GPT-2, id for id (needs the
 #                    checkpoint with vocab.json + merges.txt beside it)
+#   make llama-fidelity — SmolLM2-135M vs the two HF fixtures + batch == decode (1.8.x;
+#                    needs ~/models/smollm2-135m with its config.json)
+#   make tinyllama-fidelity — the same on TinyLlama-1.1B (~/models/tinyllama-1.1b; ~10 GB RAM)
 #   make clean   — scrub build/
 
 CYRIUS ?= cyrius
@@ -33,6 +36,25 @@ GPT2_MODEL ?= $(HOME)/models/gpt2/model.safetensors
 .PHONY: fidelity
 fidelity: build
 	./build/anukulana gpt2-oracle $(GPT2_MODEL) tests/fixtures/gpt2_oracle_v1.bin
+
+# llama HF-fidelity gates (1.8.x): SmolLM2-135M against both committed fixtures, HF in
+# float32 (maxrel <= 1e-4) and HF in float64 throughout (maxrel <= 1e-11), plus the
+# batch == decode run. Needs the checkpoint staged with its config.json beside it.
+LLAMA_MODEL ?= $(HOME)/models/smollm2-135m/model.safetensors
+.PHONY: llama-fidelity
+llama-fidelity: build
+	./build/anukulana llama-oracle $(LLAMA_MODEL) tests/fixtures/llama_oracle_v1.bin
+	./build/anukulana llama-oracle $(LLAMA_MODEL) tests/fixtures/llama_oracle_f64_v1.bin --f64
+	./build/anukulana llama $(LLAMA_MODEL)
+
+# The same three on TinyLlama-1.1B (1.8.x): the untied head at scale, 22 layers, GQA 32/4.
+# Needs ~/models/tinyllama-1.1b (4.4 GB) and about 10 GB of free memory (f64 params, 8.8 GB).
+TINYLLAMA_MODEL ?= $(HOME)/models/tinyllama-1.1b/model.safetensors
+.PHONY: tinyllama-fidelity
+tinyllama-fidelity: build
+	./build/anukulana llama-oracle $(TINYLLAMA_MODEL) tests/fixtures/tinyllama_oracle_v1.bin
+	./build/anukulana llama-oracle $(TINYLLAMA_MODEL) tests/fixtures/tinyllama_oracle_f64_v1.bin --f64
+	./build/anukulana llama $(TINYLLAMA_MODEL)
 
 # Text in, text out: `gpt2-text` must reproduce HF transformers' greedy continuations of
 # the fixture's prompts id for id. Needs vocab.json + merges.txt beside $(GPT2_MODEL).

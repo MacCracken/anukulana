@@ -1,0 +1,358 @@
+# @public — anukulana 1.8.x: llama-architecture import, the Hugging Face safetensors door.
+#
+# A llama checkpoint (`LlamaForCausalLM`: RMSNorm, RoPE, SwiGLU, GQA, a tied or untied
+# head) maps onto rupantara's extended descriptor (0.7.0, ADR 0005) and its packed
+# layout. The config comes from the `config.json` beside the weights; nothing is
+# guessed from shapes. Three things differ from the GPT-2 door (src/gpt2.cyr):
+#
+# - TRANSPOSE. HF's nn.Linear stores W as [out, in] (y = x W^T); rupantara computes
+#   y = x @ W with W [in, out]. Every projection is transposed into place. The token
+#   embedding and the head are [V, C] on both sides and copy directly.
+# - THE RoPE PERMUTATION. rupantara rotates the interleaved pairs (2i, 2i+1) of each
+#   head (Meta's form). HF's convert_llama_weights_to_hf.py permutes the rows of Wq and
+#   Wk so that HF can rotate the half-split pairs (i, i + hd/2) instead ("rotate_half").
+#   The inverse: HF row h*hd + p*hd/2 + i becomes output column h*hd + 2i + p
+#   (_llama_col). Wv and Wo are not permuted.
+# - NO BIASES. llama has none; rupantara keeps the bias slots (SwiGLU's b1, b2, b3) and
+#   RMSNorm's beta slots, and the pack writes zeros there. Configs with
+#   attention_bias or mlp_bias set are refused, not guessed.
+#
+# SwiGLU maps as rupantara documents it: W1 = gate_proj (the Wfc slot), W3 = up_proj
+# (the tail), W2 = down_proj (the Wproj slot): y = (silu(x W1) * (x W3)) W2.
+
+# A llama cfg holds rupantara's extended descriptor: ru_cfg_slots() i64.
+fn anuk_llama_cfg_bytes(): i64 { return ru_cfg_slots() * 8; }
+
+# "model.layers.<L>.<suffix>" (NUL-terminated) into buf; returns buf.
+fn _llama_name(buf, L, suffix): i64 {
+    _gpt2_lit(buf, "model.layers.");
+    var p = 13;
+    p = p + _gpt2_itoa(L, buf + p);
+    store8(buf + p, 46);           # '.'
+    p = p + 1;
+    var s = 0;
+    while (load8(suffix + s) != 0) { store8(buf + p, load8(suffix + s)); p = p + 1; s = s + 1; }
+    store8(buf + p, 0);
+    return buf;
+}
+
+fn _llama_refuse(msg): i64 {
+    _anuk_eput(msg);
+    return 0 - 1;
+}
+
+# An integer field of the config object: its value, -1 when missing, -2 when present but
+# not an integer.
+fn _llama_int(root, key): i64 {
+    var v = bayan_json_v_obj_get_by_cstr(root, key);
+    if (v == 0) { return 0 - 1; }
+    if (bayan_json_v_is_int(v) == 0) { return 0 - 2; }
+    return bayan_json_v_int(v);
+}
+
+# A boolean field: dflt when missing, -1 when present but not a boolean.
+fn _llama_bool(root, key, dflt): i64 {
+    var v = bayan_json_v_obj_get_by_cstr(root, key);
+    if (v == 0) { return dflt; }
+    if (bayan_json_v_is_bool(v) == 0) { return 0 - 1; }
+    return bayan_json_v_bool(v);
+}
+
+# A string field compared with lit: 1 equal, 0 present and different (or not a string),
+# 2 missing.
+fn _llama_str_is(root, key, lit): i64 {
+    var v = bayan_json_v_obj_get_by_cstr(root, key);
+    if (v == 0) { return 2; }
+    if (bayan_json_v_is_str(v) == 0) { return 0; }
+    var s = bayan_json_v_str(v);
+    var n = strlen(lit);
+    if (str_len(s) != n) { return 0; }
+    var d = str_data(s);
+    var i = 0;
+    while (i < n) { if (load8(d + i) != load8(lit + i)) { return 0; } i = i + 1; }
+    return 1;
+}
+
+# A whole number >= 1 given as an integer or an integral float (rope_theta is written
+# both ways): its value, or -1.
+fn _llama_whole(root, key, dflt): i64 {
+    var v = bayan_json_v_obj_get_by_cstr(root, key);
+    if (v == 0) { return dflt; }
+    if (bayan_json_v_is_int(v) == 1) {
+        var n = bayan_json_v_int(v);
+        if (n < 1) { return 0 - 1; }
+        return n;
+    }
+    if (bayan_json_v_is_float(v) == 0) { return 0 - 1; }
+    var f = bayan_json_v_float(v);
+    if (f64_ge(f, f64_from(1)) == 0) { return 0 - 1; }
+    if (f64_lt(f, f64_from(9007199254740992)) == 0) { return 0 - 1; }
+    var w = f64_to(f);
+    if (f64_eq(f64_from(w), f) == 0) { return 0 - 1; }
+    return w;
+}
+
+# rms_norm_eps as rupantara's N, eps = 1/N: N when 1/N is exactly the parsed eps (1e-5
+# -> 100000, 1e-6 -> 1000000; both sides round correctly to the nearest f64), else -1.
+# A missing eps is llama's 1e-6 (LlamaConfig's default).
+fn _llama_eps_inv(root): i64 {
+    var v = bayan_json_v_obj_get_by_cstr(root, "rms_norm_eps");
+    if (v == 0) { return 1000000; }
+    if ((bayan_json_v_is_float(v) == 0) && (bayan_json_v_is_int(v) == 0)) { return 0 - 1; }
+    var eps = bayan_json_v_float(v);
+    if (f64_gt(eps, f64_from(0)) == 0) { return 0 - 1; }
+    var inv = f64_div(f64_from(1), eps);
+    if (f64_lt(inv, f64_from(9007199254740992)) == 0) { return 0 - 1; }
+    var n = f64_to(f64_add(inv, f64_div(f64_from(1), f64_from(2))));
+    if (n < 1) { return 0 - 1; }
+    if (f64_eq(f64_div(f64_from(1), f64_from(n)), eps) == 0) { return 0 - 1; }
+    return n;
+}
+
+# Fill cfg (anuk_llama_cfg_bytes() bytes) from a llama config.json's text. T_run > 0
+# sets the context to T_run; 0 keeps max_position_embeddings. Returns 0, or -1 with a
+# message on stderr naming what is missing or unsupported.
+fn anuk_llama_cfg(text, cfg, T_run): i64 {
+    if (text == 0) { return _llama_refuse("llama: no readable config.json beside the weights\n"); }
+    var root = bayan_json_v_parse_buf(text, strlen(text));
+    if (root == 0) { return _llama_refuse("llama: config.json is not valid JSON\n"); }
+    if (_llama_str_is(root, "model_type", "llama") != 1) {
+        return _llama_refuse("llama: config.json's model_type is not \"llama\"\n");
+    }
+    if (_llama_str_is(root, "hidden_act", "silu") == 0) {
+        return _llama_refuse("llama: hidden_act is not \"silu\" (only SwiGLU is supported)\n");
+    }
+    var V = _llama_int(root, "vocab_size");
+    var C = _llama_int(root, "hidden_size");
+    var nh = _llama_int(root, "num_attention_heads");
+    var NL = _llama_int(root, "num_hidden_layers");
+    var F = _llama_int(root, "intermediate_size");
+    var Tm = _llama_int(root, "max_position_embeddings");
+    if ((V < 1) || (C < 1) || (nh < 1) || (NL < 1) || (F < 1) || (Tm < 1)) {
+        _anuk_eput("llama: config.json lacks a positive integer vocab_size, hidden_size, ");
+        _anuk_eput("num_attention_heads, num_hidden_layers, intermediate_size or ");
+        return _llama_refuse("max_position_embeddings\n");
+    }
+    var nkv = _llama_int(root, "num_key_value_heads");
+    if (nkv == (0 - 1)) { nkv = nh; }
+    if (nkv < 1) { return _llama_refuse("llama: num_key_value_heads is not a positive integer\n"); }
+    if ((C % nh) != 0) { return _llama_refuse("llama: hidden_size is not a multiple of num_attention_heads\n"); }
+    var hd = C / nh;
+    var hdj = _llama_int(root, "head_dim");
+    if ((hdj == 0) || ((hdj > 0) && (hdj != hd))) {      # absent or null: hd
+        return _llama_refuse("llama: head_dim differs from hidden_size / num_attention_heads\n");
+    }
+    if ((hd % 2) != 0) { return _llama_refuse("llama: the head dimension is odd (RoPE pairs need it even)\n"); }
+    if (_llama_bool(root, "attention_bias", 0) != 0) {
+        return _llama_refuse("llama: attention_bias is not supported (llama has no attention biases)\n");
+    }
+    if (_llama_bool(root, "mlp_bias", 0) != 0) {
+        return _llama_refuse("llama: mlp_bias is not supported (llama has no MLP biases)\n");
+    }
+    var rs = bayan_json_v_obj_get_by_cstr(root, "rope_scaling");
+    if ((rs != 0) && (bayan_json_v_is_null(rs) == 0)) {
+        return _llama_refuse("llama: rope_scaling is not supported yet (only plain RoPE)\n");
+    }
+    var tie = _llama_bool(root, "tie_word_embeddings", 0);
+    if (tie < 0) { return _llama_refuse("llama: tie_word_embeddings is not a boolean\n"); }
+    var base = _llama_whole(root, "rope_theta", 10000);
+    if (base < 1) { return _llama_refuse("llama: rope_theta is not a whole number >= 1\n"); }
+    var epsn = _llama_eps_inv(root);
+    if (epsn < 1) { return _llama_refuse("llama: rms_norm_eps is not 1/N for a whole N\n"); }
+    var T = Tm;
+    if (T_run > 0) { T = T_run; }
+    ru_cfg_init_ext(cfg, V, C, T, nh, nkv, NL, F, 0);
+    var rc = ru_cfg_set_norm(cfg, 1, epsn) + ru_cfg_set_pos(cfg, 1, base, 0) + ru_cfg_set_mlp(cfg, 1);
+    rc = rc + ru_cfg_set_head(cfg, 1 - tie);
+    if (rc != 0) { return _llama_refuse("llama: rupantara refused a descriptor field\n"); }
+    if (ru_cfg_check(cfg) != RU_OK()) { return _llama_refuse("llama: rupantara rejects the config\n"); }
+    return 0;
+}
+
+# The output column HF row r of an [out, in] projection lands in: r itself, or, with
+# nheads > 0 (Wq over the query heads, Wk over the K/V heads), the inverse of HF's
+# rotate_half permutation: row h*hd + p*hd/2 + i -> column h*hd + 2i + p.
+fn _llama_col(r, nheads, out): i64 {
+    if (nheads == 0) { return r; }
+    var hd = out / nheads;
+    var half = hd / 2;
+    var j = r % hd;
+    return (r / hd) * hd + 2 * (j % half) + j / half;
+}
+
+# Rows per block of the transposing copy (below).
+fn _llama_tblock(): i64 { return 64; }
+
+# Scratch for _llama_copy_t over projections up to `wide` inputs: the block's columns
+# (_llama_tblock() i64), then its rows (_llama_tblock() x wide f64).
+fn _llama_tscratch(wide): i64 { return alloc((_llama_tblock() + _llama_tblock() * wide) * 8); }
+
+# Copy the HF projection `name`, [out, nin], into dst as rupantara's W [nin, out],
+# transposing and (nheads > 0) permuting the output columns. scr: _llama_tscratch(>= nin).
+# Blocked: _llama_tblock() HF rows are read at once (contiguous in the file), then written
+# out input by input, so each input's stores for the block fall in one short span of dst's
+# row (one head's columns, under the permutation) instead of `out` columns apart. Pure data
+# movement: every value lands where the row-at-a-time copy put it (the params' hash is
+# unchanged on SmolLM2 and TinyLlama). Measured on TinyLlama-1.1B (min of 3): the whole
+# import 11.09 s -> 10.64 s, 4 %. The rest is the per-element widen and copy, about 9.4 ns
+# a weight; page faults are not it (a re-pack into faulted params takes as long).
+# Returns 0, or _gpt2_copy's codes: -1 missing, -2 shape, -3 dtype.
+fn _llama_copy_t(src, name, dst, out, nin, nheads, scr): i64 {
+    var e = _gs_find(src, name);
+    if (e == 0) { return 0 - 1; }
+    if (_gpt2_shape_ok(src, e, out, nin) == 0) { return 0 - 2; }
+    var B = _llama_tblock();
+    var cols = scr;
+    var blk = scr + B * 8;
+    var r0 = 0;
+    while (r0 < out) {
+        var nb = out - r0;
+        if (nb > B) { nb = B; }
+        if (_gs_read(src, e, r0 * nin, nb * nin, blk) != 0) { return 0 - 3; }
+        var b = 0;
+        while (b < nb) { store64(cols + b * 8, _llama_col(r0 + b, nheads, out) * 8); b = b + 1; }
+        var k = 0;
+        while (k < nin) {
+            var drow = dst + k * out * 8;
+            var src_k = blk + k * 8;
+            b = 0;
+            while (b < nb) { store64(drow + load64(cols + b * 8), load64(src_k + b * nin * 8)); b = b + 1; }
+            k = k + 1;
+        }
+        r0 = r0 + nb;
+    }
+    return 0;
+}
+
+fn _llama_zero(p, n): i64 {
+    var i = 0;
+    while (i < n) { store64(p + i * 8, 0); i = i + 1; }
+    return 0;
+}
+
+# The tensor the last failed pack step read (for the error message), or 0.
+var _llama_bad = 0;
+
+fn _llama_step(rc, name): i64 {
+    if (rc != 0) { _llama_bad = name; }
+    return rc;
+}
+
+# Pack a llama safetensors checkpoint (reader r) into rupantara's packed params (sized
+# ru_params_count(cfg) f64), cfg from anuk_llama_cfg. Every slot is written: the weights,
+# and zeros in the bias and RMSNorm beta slots. Returns 0, or -1 missing / -2 shape /
+# -3 dtype, with the tensor's name in anuk_llama_bad_name().
+fn anuk_llama_pack(r, cfg, params): i64 { return _llama_pack_src(_gsrc(GSRC_ST(), r), cfg, params); }
+
+# The tensor name behind the last pack failure, or 0.
+fn anuk_llama_bad_name(): i64 { return _llama_bad; }
+
+fn _llama_pack_src(src, cfg, params): i64 {
+    _llama_bad = 0;
+    var V = ru_cfg_v(cfg);
+    var C = ru_cfg_c(cfg);
+    var NL = ru_cfg_nl(cfg);
+    var F = ru_cfg_f(cfg);
+    var nh = ru_cfg_nh(cfg);
+    var nkv = ru_cfg_nkv(cfg);
+    var Ckv = ru_cfg_ckv(cfg);
+    var wide = C;
+    if (F > wide) { wide = F; }
+    var row = _llama_tscratch(wide);
+    var nb = alloc(96);
+    var rc = _llama_step(_gpt2_copy(src, "model.embed_tokens.weight", ru_p_tokemb(params), V, C),
+      "model.embed_tokens.weight");
+    if (rc != 0) { return rc; }
+    var L = 0;
+    while (L < NL) {
+        var pb = params + ru_blk_base(cfg, L) * 8;
+        rc = _gpt2_copy(src, _llama_name(nb, L, "input_layernorm.weight"), pb + ru_o_ln1g(cfg) * 8, C, 0);
+        if (rc == 0) { rc = _llama_copy_t(src, _llama_name(nb, L, "self_attn.q_proj.weight"),
+              pb + ru_o_wq(cfg) * 8, C, C, nh, row); }
+        if (rc == 0) { rc = _llama_copy_t(src, _llama_name(nb, L, "self_attn.k_proj.weight"),
+              pb + ru_o_wk(cfg) * 8, Ckv, C, nkv, row); }
+        if (rc == 0) { rc = _llama_copy_t(src, _llama_name(nb, L, "self_attn.v_proj.weight"),
+              pb + ru_o_wv(cfg) * 8, Ckv, C, 0, row); }
+        if (rc == 0) { rc = _llama_copy_t(src, _llama_name(nb, L, "self_attn.o_proj.weight"),
+              pb + ru_o_wo(cfg) * 8, C, C, 0, row); }
+        if (rc == 0) { rc = _gpt2_copy(src, _llama_name(nb, L, "post_attention_layernorm.weight"),
+              pb + ru_o_ln2g(cfg) * 8, C, 0); }
+        if (rc == 0) { rc = _llama_copy_t(src, _llama_name(nb, L, "mlp.gate_proj.weight"),
+              pb + ru_o_wfc(cfg) * 8, F, C, 0, row); }
+        if (rc == 0) { rc = _llama_copy_t(src, _llama_name(nb, L, "mlp.up_proj.weight"),
+              pb + ru_o_w3(cfg) * 8, F, C, 0, row); }
+        if (rc == 0) { rc = _llama_copy_t(src, _llama_name(nb, L, "mlp.down_proj.weight"),
+              pb + ru_o_wproj(cfg) * 8, C, F, 0, row); }
+        if (rc != 0) { _llama_bad = nb; return rc; }
+        _llama_zero(pb + ru_o_ln1b(cfg) * 8, C);       # RMSNorm has no beta
+        _llama_zero(pb + ru_o_ln2b(cfg) * 8, C);
+        _llama_zero(pb + ru_o_bfc(cfg) * 8, F);        # nor SwiGLU biases
+        _llama_zero(pb + ru_o_bproj(cfg) * 8, C);
+        _llama_zero(pb + ru_o_b3(cfg) * 8, F);
+        L = L + 1;
+    }
+    rc = _llama_step(_gpt2_copy(src, "model.norm.weight", ru_p_lnfg(params, cfg), C, 0), "model.norm.weight");
+    if (rc != 0) { return rc; }
+    _llama_zero(ru_p_lnfb(params, cfg), C);
+    if (ru_cfg_head_kind(cfg) == 1) {
+        rc = _llama_step(_gpt2_copy(src, "lm_head.weight", ru_p_head(params, cfg), V, C), "lm_head.weight");
+        if (rc != 0) { return rc; }
+    }
+    return 0;
+}
+
+# One-shot: read the config.json beside `path`, open the safetensors file (mmap) and pack
+# a fresh params buffer. cfg: anuk_llama_cfg_bytes() bytes, filled here. T_run as in
+# anuk_llama_cfg (0 = the model's full context). Returns the params, or 0 with a message.
+fn anuk_llama_import(path, T_run, cfg): i64 {
+    if (anuk_llama_cfg(_cv_hf_config(path), cfg, T_run) != 0) { return 0; }
+    var r = st_open_mmap(path);
+    if (r == 0) { _anuk_eput("llama: cannot open the safetensors file\n"); return 0; }
+    var np = ru_params_count(cfg);
+    var params = mmap_anon(np * 8);
+    if (params == 0) { _anuk_eput("llama: out of memory for the params\n"); return 0; }
+    var rc = anuk_llama_pack(r, cfg, params);
+    if (rc != 0) {
+        _anuk_eput("llama: tensor ");
+        if (_llama_bad != 0) { _anuk_eput(_llama_bad); }
+        if (rc == (0 - 1)) { _anuk_eput(" is missing\n"); }
+        if (rc == (0 - 2)) { _anuk_eput(" has the wrong shape for config.json\n"); }
+        if (rc == (0 - 3)) { _anuk_eput(" has an unsupported dtype\n"); }
+        return 0;
+    }
+    return params;
+}
+
+# Print the llama descriptor's fields on one line (the CLI commands).
+fn anuk_llama_describe(cfg): i64 {
+    _anuk_sput("llama config: V="); _anuk_puti(ru_cfg_v(cfg));
+    _anuk_sput(" C="); _anuk_puti(ru_cfg_c(cfg));
+    _anuk_sput(" NL="); _anuk_puti(ru_cfg_nl(cfg));
+    _anuk_sput(" heads="); _anuk_puti(ru_cfg_nh(cfg));
+    _anuk_sput("/"); _anuk_puti(ru_cfg_nkv(cfg));
+    _anuk_sput(" F="); _anuk_puti(ru_cfg_f(cfg));
+    _anuk_sput(" rope_base="); _anuk_puti(ru_cfg_rope_base(cfg));
+    _anuk_sput(" eps=1/"); _anuk_puti(ru_cfg_norm_eps_inv(cfg));
+    if (ru_cfg_head_kind(cfg) == 1) { _anuk_sput(" head=untied\n"); }
+    else { _anuk_sput(" head=tied\n"); }
+    return 0;
+}
+
+# `llama-oracle <model.safetensors> <fixture.bin> [--f64]`: the llama import against an HF
+# fixture (tests/oracle/gen_llama_fixture.py), scored as gpt2-oracle scores GPT-2. f64 = 0:
+# the fixture is HF in float32, gated at ORACLE_GATE_MAXREL_LLAMA; f64 = 1: HF in float64
+# throughout (`--f64`), gated at ORACLE_GATE_MAXREL_F64. Returns 0 iff every sequence passes.
+fn anuk_llama_oracle(model_path, fix_path, f64): i64 {
+    var nsb = alloc(8);
+    var tb = alloc(8);
+    var vb = alloc(8);
+    var fb = _orc_read_fixture(fix_path, nsb, tb, vb);
+    if (fb == 0) { return 1; }
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    var params = anuk_llama_import(model_path, 0, cfg);
+    if (params == 0) { _anuk_eput("oracle: llama import failed\n"); return 1; }
+    anuk_llama_describe(cfg);
+    var gate = ORACLE_GATE_MAXREL_LLAMA();
+    if (f64 == 1) { gate = ORACLE_GATE_MAXREL_F64(); }
+    return _orc_gate(fb, load64(nsb), load64(tb), load64(vb), cfg, params, gate);
+}
