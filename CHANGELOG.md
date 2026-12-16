@@ -6,6 +6,57 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
+## [1.8.3] - 2026-12-15
+
+The dependency catch-up: tula 1.6.1 → 1.13.0 and sigil 3.13.15 → 3.14.6, on the same cyrius pin
+(6.7.18). Every output is unchanged, and signed writes and verified loads are 2.6–3.8× faster.
+
+### Changed
+
+- **tula 1.6.1 → 1.13.0.** Seven releases, each additive or a patch with no format change.
+  - **What they add:** integer, boolean, FP8, INT4 and UINT4 dtypes, faster and parallel array
+    helpers, a protected open, and shard sets.
+  - **Nothing anukulana calls changed.** The files it writes are byte for byte 1.8.2's: the
+    converted GPT-2, the QLoRA checkpoint and the adapter.
+- **sigil 3.13.15 → 3.14.6**, the newest sigil on cyrius 6.7.18.
+  - **Its SHA-512 is the one anukulana asked for** (sigil 3.14.0); the Ed25519 sign and verify
+    over a whole file run on it.
+  - **The breaking changes don't apply:** they are in X.509, TEE quotes, trust policies,
+    Authenticode and the removed crypto lanes, and anukulana and tula use only
+    `ed25519_keypair` / `_sign` / `_verify` and the incremental `sha256_*`.
+  - **Signatures are unchanged** (Ed25519 is deterministic), so the files stay byte-identical.
+  - **sigil 3.14.7 needs cyrius 6.7.21** (`auxv_get`), so it moves with the pin; on Linux it
+    answers as 3.14.6 does.
+  - **cyrius 6.7.18 bundles sigil 3.13.15**, so every build warns that `lib/sigil.cyr` (3.14.6)
+    shadows it. That is the declared tag being used. `cyrius lib sync --full` would put 3.13.15
+    back; `cyrius deps` keeps 3.14.6.
+- **`cyrius.lock`** is re-pinned from scratch. Only tula's and sigil's rows move: their commits
+  and the two vendored bundles' hashes.
+
+### Performance
+
+- **Signed writes and verified loads, 1.8.2's dependencies → these.** Wall time in seconds, min of
+  three, the binaries run in rotation in one session:
+
+  | Command | 1.8.2 | tula 1.13.0 only | + sigil 3.14.6 |
+  |---|---:|---:|---:|
+  | `convert`, GPT-2 (497.8 MB signed F32) | 78.1 | 75.5 | **20.5** (3.8×) |
+  | `gpt2-load` of it (verify + load + check) | 26.2 | 27.0 | **8.1** (3.2×) |
+  | `convert`, SmolLM2-135M | 43.0 | 45.0 | **13.3** (3.2×) |
+  | `llama-load` of it | 15.8 | 16.5 | **6.0** (2.6×) |
+
+  tula alone moves nothing beyond the runs' spread; the gain is sigil's SHA-512.
+
+### Tests
+
+- **GPT-2 unchanged:** the 14 real-checkpoint outputs are identical to 1.8.2's, checked after
+  each dependency moved.
+- **888 tests** pass on x86_64 and under qemu-aarch64; lint, fmt, vet and doc pass.
+- **The real-weights targets pass:**
+  - GPT-2's `fidelity` and `text-gate`;
+  - SmolLM2's `llama-fidelity`, `llama-cross`, `llama-adapt`, `llama-persist` and `llama-text`;
+  - `llama-qgguf`, all ten files equal to ggml's dequantization.
+
 ## [1.8.2] - 2026-12-15
 
 Text in, text out for llama (roadmap 1.8.x, bite 1.8.h): `llama-text`, through SmolLM2's own

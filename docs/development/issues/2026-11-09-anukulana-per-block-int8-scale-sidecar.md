@@ -1,7 +1,15 @@
 # anukulana stores packed Q8_0 as INT8 codes plus an F16 per-block `.scale` sidecar (since 1.6.1): a use of ADR 0002 beyond its examples, and an input for the 1.8 int4 ADR
 
-**Status:** 🔴 **OPEN.** For information, plus a request for the 1.8.x int4 ADR. Nothing in tula is
-broken.
+**Status:** 🟢 **RESOLVED by tula 1.8.0 and 1.12.0** (2026-11-12; anukulana declares tula 1.13.0
+since 1.8.3, its dependency catch-up). Asks 1 and 2 are answered by two ADRs:
+- **ADR 0011** adds INT4 with blockwise scales in the `"<name>.scale"` sidecar. "The codec doesn't
+  interpret the pairing, so an importer may keep its source's scale dtype under its own convention,
+  as ADR 0002 allows", so anukulana's F16 `.scale` for Q8_0 stands, and Q4_0 can follow it.
+- **ADR 0015** (UINT4) adds the `"<name>.min"` sidecar this issue asked for, for Q4_1
+  (`value = code × scale + min`).
+
+Ask 3, a strict check of the pairing, was not taken; anukulana checks it on read. Writing the
+4-bit types packed is anukulana's roadmap item "Packed 4-bit and K-quant data in `convert`".
 **Placement:** 1.8.x (the int4 ADR); a note on ADR 0002 at tula's convenience.
 **Discovered:** 2026-11-09, by anukulana 1.6.1, which writes these files.
 **Severity:** None today. It matters once a second consumer reads anukulana's files, or once tula fixes

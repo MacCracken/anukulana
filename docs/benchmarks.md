@@ -59,6 +59,23 @@ rosnet 1.4.1, rupantara 0.5.3). Every gate passed in both captures.
 Fidelity at 1.3.0: argmax exact at all 48 positions, worst last-row maxrel **1.049e-6** (1.0: 1.05e-6), so
 the GELU `tanh` change at cyrius 6.6.13 (up to 2 ulp) did not move the gate.
 
+## Signed files after the dependency catch-up (1.8.3, 2026-12-15)
+
+Signing and verifying a whole file runs on sigil's SHA-512, which anukulana asked sigil to speed up
+(2026-11-09) and sigil 3.14.0 did. Moving from 1.8.2's dependencies (tula 1.6.1, sigil 3.13.15) to
+tula 1.13.0 and sigil 3.14.6, with the three binaries run in rotation in one session (wall time,
+min of three):
+
+| Command | 1.8.2 | tula 1.13.0 only | + sigil 3.14.6 |
+|---|---:|---:|---:|
+| `convert`, GPT-2 (497.8 MB signed F32) | 78.1 s | 75.5 s | **20.5 s** (3.8×) |
+| `gpt2-load` of it | 26.2 s | 27.0 s | **8.1 s** (3.2×) |
+| `convert`, SmolLM2-135M | 43.0 s | 45.0 s | **13.3 s** (3.2×) |
+| `llama-load` of it | 15.8 s | 16.5 s | **6.0 s** (2.6×) |
+
+The files are byte-identical across all three. The table above is from 1.3.0 and is not comparable
+with this one.
+
 ## Derived observations
 
 - **Import got faster:** `anuk_gpt2_import` takes **0.75 s** on the real checkpoint and `anuk_ggpt2_import`

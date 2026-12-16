@@ -185,8 +185,8 @@ through the same mapping as the safetensors door, so it lands bit-identical to t
 direct import. `anuk_hf_n_head(text, fallback)`
 (`n_head` from a `config.json` text). The pack's tensor source is shared:
 `GSRC_ST()` / `GSRC_TULA()` and `anuk_tula_read_f64_range(r, e, start, n, dst)` (in
-`src/gpt2.cyr`). Loading verifies the whole file's signature every time: about 27 s
-for GPT-2 small (~500 MB) at sigil's current SHA-512 speed.
+`src/gpt2.cyr`). Loading verifies the whole file's signature every time: `gpt2-load` of
+GPT-2 small (~500 MB) takes about 8 s with sigil 3.14.6's SHA-512 (26 s with 3.13.15).
 
 ### Text — `src/text.cyr` (added 1.6.2)
 Tokenizing is akshara's: anukulana consumes its pretrained-GPT-2 profile

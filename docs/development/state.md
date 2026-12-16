@@ -1,9 +1,20 @@
 # anukulana — Current State
 
-> **Last refresh**: 2026-12-15 (1.8.2) | **Cadence**: every release.
+> **Last refresh**: 2026-12-15 (1.8.3) | **Cadence**: every release.
 > `CLAUDE.md` is preferences/process; this file is volatile state.
 
 ## Version
+
+**1.8.3 — 2026-12-15 (the dependency catch-up).**
+- **What changed:** tula 1.6.1 → 1.13.0 and sigil 3.13.15 → 3.14.6, the newest sigil on cyrius
+  6.7.18 (3.14.7 needs 6.7.21, so it moves with the pin). No code changed.
+- **Proven:** the 14 GPT-2 real-checkpoint outputs and the files anukulana writes are byte for byte
+  1.8.2's, checked after each move; the GPT-2 and SmolLM2 real-weights targets pass.
+- **Faster:** signed writes and verified loads 2.6–3.8× (GPT-2's `convert` 78.1 → 20.5 s,
+  `gpt2-load` 26.2 → 8.1 s), from sigil's SHA-512.
+- **Builds warn** that `lib/sigil.cyr` (3.14.6) shadows the sigil cyrius 6.7.18 bundles (3.13.15):
+  the declared tag in use. `cyrius lib sync --full` would undo it.
+- **Suite:** **888** on x86_64 and under qemu-aarch64, unchanged.
 
 **1.8.2 — 2026-12-15 (text in, text out for llama).**
 - **What changed:** `llama-text` (`src/text.cyr`, `src/main.cyr`): SmolLM2's `tokenizer.json`,
@@ -224,8 +235,9 @@ CHANGELOG.
 
 ## Cross-repo status
 
-- **tula 1.6.1** (format v1 frozen) — anukulana **M1 DONE** (consumed); 1.2.2 uses
-  its strict validator on every signed file it reads.
+- **tula 1.13.0** (since 1.8.3; format v1 frozen) — anukulana **M1 DONE** (consumed); 1.2.2 uses
+  its strict validator on every signed file it reads. Its INT4 (ADR 0011) and UINT4 (ADR 0015)
+  answer anukulana's sidecar request, so packed 4-bit `convert` is unblocked.
 - **rupantara 0.7.1** (1.7.0; 0.6.1 from 1.5.1, 0.5.3 through 1.5.0) (forward + KV-cache
   decode, validated entries) — consumed by the import path; **M2 DONE** on it. 1.7.0 calls only
   its public layout names. 1.2.2
@@ -233,7 +245,7 @@ CHANGELOG.
   2026-11-09 audit filed. 1.5.1 imports at the full context (`T_run = 0`)
   and runs short windows on its variable-length `ru_model_fwd_n`, so nothing is
   repacked per run length.
-- **rosnet 1.4.1 / sigil 3.13.15** — consumed (tensors / Ed25519).
+- **rosnet 1.4.1 / sigil 3.14.6** (sigil since 1.8.3) — consumed (tensors / Ed25519 and SHA-512).
 - **akshara 1.3.3** — wired since 1.6.2 (its GPT-2 profile, `dist/akshara-gpt2.cyr`) for
   `gpt2-text`; 1.3.3 (since 1.8.2) adds SmolLM2's tokenizer for `llama-text`. The logits
   oracles still use integer token patterns.
@@ -242,12 +254,12 @@ CHANGELOG.
 
 1.8.0 imports the llama architecture through both doors; 1.8.1 adds quantized llama GGUF, LoRA /
 QLoRA over llama, and persistence; 1.8.2 adds text through SmolLM2's tokenizer, which closes the
-planned 1.8.x bites. Left in **1.7.x**: be
+planned 1.8.x bites; 1.8.3 catches the dependencies up. Left in **1.7.x**: be
 rupantara's 1.0 consumer gate on its `1.0.0-rc.N` tags (its 0.8.x). anukulana's own 1.x.x work is
 unblocked too: the
-bit-identical `lora_adam` hoist and duplicate-name detection in safetensors headers. Packed 4-bit
-`convert` needs tula's int4, which shipped in tula 1.8.0 (2026-11-12); anukulana still declares tula
-1.6.1. Requests filed with other repos on 2026-11-09: rupantara's two (the softmax `exp` cost, the 29
-layout helpers), akshara's (a pretrained GPT-2 vocabulary) and sigil's (SHA-512 speed, sigil 3.14.0)
-are resolved; tula's (the INT8 scale sidecar, input to the int4 ADR) is still marked open. See
+bit-identical `lora_adam` hoist, duplicate-name detection in safetensors headers, and packed 4-bit
+`convert` (tula 1.13.0's INT4 and UINT4, since 1.8.3). Every request filed with other repos on
+2026-11-09 is resolved: rupantara's two (the softmax `exp` cost, the 29 layout helpers), akshara's (a
+pretrained GPT-2 vocabulary), sigil's (SHA-512 speed, sigil 3.14.0, taken in 1.8.3) and tula's (the
+INT8 scale sidecar, answered by its ADRs 0011 and 0015). See
 [`roadmap.md`](roadmap.md).
