@@ -6,6 +6,122 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
+Quantized llama GGUF and LoRA / QLoRA over llama (roadmap 1.8.x, bites 1.8.e and 1.8.f).
+- **Quantized GGUF:** llama.cpp's own quantizer writes SmolLM2-135M in all ten of its standard types
+  and TinyLlama-1.1B in Q2_K and Q4_K_M. Every file imports with **0 params differing** from
+  ggml's own F32 dequantization of it, and the drift against the original weights is reported.
+- **LoRA / QLoRA:** the GPT-2 head adapter trains over a frozen llama import and over its
+  NF4-quantized copy: 0/8 → 8/8 on SmolLM2 and on TinyLlama, whose head is untied.
+
+### Added
+
+- **`llama-lora <model.{safetensors,gguf}>`** and **`llama-qlora <model.{safetensors,gguf}>`**
+  (bite 1.8.f): `gpt2-lora` and `gpt2-qlora` for llama, from either door (by the file's magic),
+  at context 8.
+  - **The adapter:** the same head adapter (rank 8, Adam, 800 steps), on the tied or untied head
+    (`ru_p_head`).
+  - **The gates:**
+    - LoRA: the adapter starts as a no-op, the loss descends, 8/8 after training, and the base's
+      checksum is unchanged.
+    - QLoRA: NaN-free, the loss descends, 8/8 after training, and the NF4 codes are unchanged.
+  - **A gate first, new for llama:** the frozen features × head must equal rupantara's own
+    `ru_model_fwd_n` logits, bit for bit.
+- **`anuk_frozen_features` runs a llama descriptor** (`src/lora_demo.cyr`). It composes
+  rupantara's public ops, since rupantara's own embed and norm helpers are private:
+  - **the embedding** under RoPE is the token row alone;
+  - **the final norm** is `ru_rms_fwd` at the descriptor's eps, built as 1/N as rupantara
+    builds it;
+  - **refused:** a token outside [0, V), and an extended LayerNorm at a non-default eps (no
+    public LayerNorm takes an eps).
+
+  For a GPT-2 descriptor every step is the call it was.
+- **One core each:** `gpt2-lora` / `llama-lora` share `_anuk_lora_core`, and `gpt2-qlora` /
+  `llama-qlora` share `_anuk_qlora_core`; both take the head from `ru_p_head`. `anuk_llama_lora`,
+  `anuk_llama_qlora` and `anuk_llama_import_any` are in `src/llama.cyr`.
+- **`make llama-adapt`** (SmolLM2) and **`make tinyllama-adapt`** (local: TinyLlama's QLoRA holds
+  the f64 base and its NF4 copy at once, about 19 GB). The `llama` CI job runs `llama-adapt`, and
+  the `tinyllama` job runs `llama-lora`.
+
+- **`llama-qgguf <reference> <quantized.gguf> [--fixture <fixture.bin>]`**: `gpt2-qgguf` for
+  llama.
+  - **The reference:** an HF safetensors with its `config.json`, or an F32 / F16 GGUF.
+  - **The gates:** the same 24-slot descriptor, at least one block-typed tensor, a NaN-free
+    import, batch == decode bit-identical, and a relative RMS weight error < 1.
+  - **Reported:** the tensor types, the params differing, the weight error, the logit drift, and
+    with `--fixture` the agreement with HF's argmax.
+  - **One routine for both models:** `gpt2-qgguf` and `llama-qgguf` share it (`_anuk_qgguf_m`),
+    and `gpt2-qgguf`'s output is unchanged.
+  - The llama GGUF door already read every block type, so no new dequantizer was needed.
+- **`tests/oracle/gen_llama_quants.sh <model_dir> <work_dir> [--oracle]`**: builds llama.cpp's
+  `llama-quantize` from the pinned tarball (tag b12242, no git) and writes the ten types. With
+  `--oracle` it also writes ggml's `--allow-requantize` F32 dequantization of each.
+  - **The ten types:** Q8_0, Q5_1, Q5_0, Q4_1, Q4_0, Q2_K, Q3_K_M, Q4_K_M, Q5_K_M and Q6_K.
+  - **SmolLM2's K-quant mixes are mixed.** Its hidden size, 576, is not a multiple of 256, so
+    llama.cpp falls back per tensor (Q2_K/Q3_K → Q4_0, Q4_K → Q5_0, Q5_K → Q5_1, Q6_K → Q8_0):
+    180 of Q4_K_M's 272 tensors.
+- **`make llama-qgguf`**: for each of the ten files, the import must equal ggml's dequantization
+  with 0 params differing (or the target fails); then the drift is printed. With a wrong oracle
+  file (Q4_0's dequantization given for Q8_0) it fails with "q8_0 differs from ggml".
+- **`realweights.yml`'s `llama` job** writes the ten files and their ggml dequantizations, and
+  runs `make llama-qgguf`. The llama.cpp tarball tree is cached. It has not run on GitHub yet.
+
+### Verified
+
+- **LoRA / QLoRA over llama** (bite 1.8.f), each with the frozen features × head == the model
+  forward (0 logit diffs) and 0/8 → 8/8 on the target map:
+
+  | Model | Command | Base | Notes |
+  |---|---|---|---|
+  | SmolLM2-135M | `llama-lora` | frozen, checksum unchanged | loss 13.54 → 0.0001; also through the GGUF door |
+  | SmolLM2-135M | `llama-qlora` | NF4, codes unchanged | weight max error 0.469; f64-vs-NF4 argmax agreement 2/8 |
+  | TinyLlama-1.1B | `llama-lora` | frozen, untied head | 36 s |
+  | TinyLlama-1.1B | `llama-qlora` | NF4, codes unchanged | weight max error 0.329; argmax agreement 3/8; 1 min 54 s |
+
+- **Against ggml's own dequantization: 0 params differing and 0 logit drift, every file.**
+  - **SmolLM2-135M:** all ten types, 134,659,584 params each. Between them they hold Q3_K, Q4_K,
+    Q5_K, Q6_K, Q4_0, Q4_1, Q5_0, Q5_1 and Q8_0 tensors.
+  - **TinyLlama-1.1B:** Q2_K (89 real Q2_K tensors, plus Q3_K, Q4_K and Q6_K) and Q4_K_M,
+    1,100,433,408 params each. Its widths divide by 256, so TinyLlama is the check on real
+    Q2_K tensors: SmolLM2's Q2_K mix has none, since all of them fell back.
+- **The drift on SmolLM2, against its safetensors weights** (reported; argmax agreement with HF
+  over the fixture's 48 positions, where the unquantized import has 48/48):
+
+  | Type | Relative RMS weight error | Argmax == HF's |
+  |---|---|---|
+  | Q8_0 | 0.57 % | 45/48 |
+  | Q6_K | 1.00 % | 41/48 |
+  | Q5_K_M | 3.43 % | 36/48 |
+  | Q5_1 | 3.65 % | 35/48 |
+  | Q5_0 | 4.17 % | 29/48 |
+  | Q4_K_M | 4.40 % | 35/48 |
+  | Q4_1 | 7.53 % | 18/48 |
+  | Q3_K_M | 7.62 % | 19/48 |
+  | Q4_0 | 8.36 % | 21/48 |
+  | Q2_K | 10.24 % | 15/48 |
+
+  A 135M model over arbitrary token patterns is sensitive, so agreement falls fast below 8 bits.
+  On TinyLlama: Q4_K_M 6.47 % and 21/48; Q2_K 25.1 % and 14/48.
+
+### Tests
+
+- **`tests/tcyr/llama.tcyr` (+31, 147):**
+  - **the frozen features (+11):** on both tiny llamas (tied MQA; untied GQA at eps 1e-6) the
+    features × head equal `ru_model_fwd_n`, bit for bit; a token outside [0, V) and an extended
+    LayerNorm at eps 1e-6 are refused. A mutant whose final norm ignores the descriptor's eps
+    fails the eps-1e-6 case.
+  - **quantized GGUF (+20):** tiny llamas whose weights are `k/32`, values the test writer's
+    block encoders hold exactly.
+  - **The ten block types:** each written as Q8_0, Q4_0, Q4_1, Q5_0, Q5_1 (32 wide) and Q2_K,
+    Q3_K, Q4_K, Q5_K, Q6_K (256 wide) must import through the GGUF door bit-identical to the same
+    model written as F32.
+  - Each case first checks that the file really holds the type.
+- **Every suite:** 844 passed, on x86_64; the `llama` and `lora` suites also under qemu-aarch64.
+  - **GPT-2 unchanged:** the 14 real-checkpoint outputs, `gpt2-lora`, `gpt2-qlora`, `gpt2-tula`
+    and the three `gpt2-qgguf` runs among them, are identical to 1.6.2's.
+  - **The files `gpt2-tula` and `convert` write** (checkpoint, adapter, converted model) are
+    byte-identical to 1.8.0's, written to the same paths. The adapter records its checkpoint's
+    file name, so it matches only at the same name.
+
 ## [1.8.0] - 2026-12-15
 
 The llama architecture, through both doors (roadmap 1.8.x, bites 1.8.a to 1.8.d). A

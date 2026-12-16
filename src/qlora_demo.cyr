@@ -30,6 +30,15 @@ fn anuk_gpt2_qlora(path): i64 {
     var T = 8;
     var params = anuk_gpt2_import(path, 12, T, cfg);
     if (params == 0) { _anuk_eput("qlora: import failed (open / infer / pack)\n"); return 1; }
+    return _anuk_qlora_core(cfg, params, T, 0);
+}
+
+# QLoRA over an imported model (cfg, params at context T), shared by gpt2-qlora and
+# (1.8.x) llama-qlora: NF4-quantize the whole packed base, report the fidelity, and train
+# the head adapter over the 4-bit base. The head is ru_p_head (tok_emb when tied, the
+# untied head otherwise). check = 1 (llama-qlora) first holds the f64 base's frozen
+# features x head to rupantara's ru_model_fwd_n logits, bit for bit. Returns 0 on PASS.
+fn _anuk_qlora_core(cfg, params, T, check): i64 {
     var V = ru_cfg_v(cfg);
     var C = ru_cfg_c(cfg);
     var np = ru_params_count(cfg);
@@ -80,10 +89,24 @@ fn anuk_gpt2_qlora(path): i64 {
     var tokens = _anuk_demo_tokens(T, V);
     var f64f = anuk_frozen_features(cfg, params, tokens, T);
     var qf = anuk_frozen_features(cfg, params_q, tokens, T);
+    if ((f64f == 0) || (qf == 0)) { _anuk_eput("qlora: the frozen forward refused the model\n"); return 1; }
     var lg = t_alloc(T * V);
     var lgq = t_alloc(T * V);
-    ru_head_fwd(f64f, ru_p_tokemb(params), lg, T, C, V);
-    ru_head_fwd(qf, ru_p_tokemb(params_q), lgq, T, C, V);
+    ru_head_fwd(f64f, ru_p_head(params, cfg), lg, T, C, V);
+    ru_head_fwd(qf, ru_p_head(params_q, cfg), lgq, T, C, V);
+    if (check == 1) {
+        var mf = t_alloc(T * V);
+        if (ru_model_fwd_n(cfg, params, tokens, T, mf, 0) != RU_OK()) {
+            _anuk_eput("qlora: the model forward rejected the input\n");
+            return 1;
+        }
+        var fd = 0;
+        var fi = 0;
+        while (fi < T * V) { if (load64(mf + fi * 8) != load64(lg + fi * 8)) { fd = fd + 1; } fi = fi + 1; }
+        _anuk_sput("frozen features x head vs model forward (f64 base): logit diffs=");
+        _anuk_puti(fd); _anuk_sput("\n");
+        if (fd != 0) { _anuk_sput("RESULT: QLoRA FAIL (the features are not the model's)\n"); return 1; }
+    }
     var lmax = f64_from(0);
     var lnan = 0;
     i = 0;

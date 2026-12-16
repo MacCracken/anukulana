@@ -166,8 +166,8 @@ missing is the mapping (the forward shipped in rupantara 0.7.0).
 | 1.8.b ✅ 1.8.0 | The HF safetensors door: `config.json`, the extended `cfg`, the pack (transpose, RoPE permutation, zero biases, tied or untied head); `llama` (import + batch == decode) and `llama-oracle` (the fixture gate); a synthetic tiny-llama test whose permutation is checked against an in-test half-split forward |
 | 1.8.c ✅ 1.8.0 | TinyLlama-1.1B: the untied head and the scale run; argmax-exact on its own fixture (two, as for SmolLM2) |
 | 1.8.d ✅ 1.8.0 | The GGUF door: `llama.*` KVs and `blk.N.*` (GGUF stores Meta's interleaved layout, so no permutation); `llama-gguf`, and `llama-cross` (both doors bit-identical) |
-| 1.8.e | Quantized llama GGUF through the existing dequantizers, with the drift report |
-| 1.8.f | LoRA and QLoRA over a llama import |
+| 1.8.e ✅ | Quantized llama GGUF through the existing dequantizers, with the drift report (`llama-qgguf`; every file == ggml's own dequantization) |
+| 1.8.f ✅ | LoRA and QLoRA over a llama import (`llama-lora`, `llama-qlora`: the head adapter, 8/8 on SmolLM2 and TinyLlama) |
 | 1.8.g | Persistence: `convert` and a `llama-load`, the extended `cfg` stored additively |
 | 1.8.h | Text: SmolLM2's tokenizer through akshara's GPT-2-format loader, if its pre-tokenizer matches |
 

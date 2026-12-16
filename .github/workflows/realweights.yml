@@ -171,6 +171,9 @@ jobs:
       - name: llama HF-fidelity gates + import / batch == decode
         run: make llama-fidelity LLAMA_MODEL="$LLAMA_MODEL"
 
+      - name: LoRA and QLoRA over the llama import (head adapter, 8/8)
+        run: make llama-adapt LLAMA_MODEL="$LLAMA_MODEL"
+
       # 1.8.d: the GGUF door, from llama.cpp's own converter at its pinned commit (the one
       # gen_kquants.sh builds), and the cross gate: both doors' params bit-identical.
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -185,6 +188,12 @@ jobs:
             curl -sSfL --retry 3 -o "$dir/$f" "https://huggingface.co/$LLAMA_REPO/resolve/$LLAMA_REV/$f"
           done
 
+      - name: Cache the llama.cpp tarball tree and its llama-quantize build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/llama-work/llama.cpp-3b4d6ab3f79651935fba1dd93732f29022a7f5f5
+          key: llama-cpp-tarball-b12242-${{ runner.os }}
+
       - name: Write the F32 GGUF with llama.cpp's convert_hf_to_gguf.py (disposable venv)
         run: |
           set -e
@@ -198,6 +207,15 @@ jobs:
 
       - name: llama GGUF door + cross gate (safetensors == GGUF, bit for bit)
         run: make llama-cross LLAMA_MODEL="$LLAMA_MODEL"
+
+      # 1.8.e: quantized llama GGUF. llama.cpp's llama-quantize writes the five legacy types and
+      # the five K-quant mixes, and (--oracle) ggml's own F32 dequantization of each; every
+      # import must equal ggml's with 0 params differing. The drift is reported.
+      - name: Write the quantized GGUFs and ggml's dequantizations (llama-quantize, pinned commit)
+        run: bash tests/oracle/gen_llama_quants.sh "$(dirname "$LLAMA_MODEL")" "$RUNNER_TEMP/llama-work" --oracle
+
+      - name: Quantized llama GGUF == ggml's dequantization; drift reported
+        run: make llama-qgguf LLAMA_MODEL="$LLAMA_MODEL" LLAMA_QWORK="$RUNNER_TEMP/llama-work"
 
   tinyllama:
     # 1.8.x: the llama door at scale, with an untied head: TinyLlama-1.1B (Apache-2.0, f32,
@@ -246,6 +264,9 @@ jobs:
 
       - name: TinyLlama HF-fidelity gates + import / batch == decode
         run: make tinyllama-fidelity TINYLLAMA_MODEL="$TL_MODEL"
+
+      - name: LoRA over TinyLlama's untied head (QLoRA needs ~19 GB; a local gate)
+        run: ./build/anukulana llama-lora "$TL_MODEL"
 
   gguf:
     name: GGUF door (F32, legacy block types, K-quants)

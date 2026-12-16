@@ -113,14 +113,28 @@ fn _anuk_head_adapter_train(ad, f, base, targets, s, steps, lr, every, loss0_out
     return loss;
 }
 
-# Frozen forward, once: run embed -> NL blocks -> final LN over `tokens` and
+# Frozen forward, once: run embed -> NL blocks -> final norm over `tokens` and
 # return f(T,C) — the features the head adapter trains over. Pure composition of
 # rupantara's public ops (allocates its own scratch; fine for a once-per-run
-# call). Shared by gpt2-lora and gpt2-qlora.
+# call). Shared by gpt2-lora / gpt2-qlora and (1.8.x) llama-lora / llama-qlora.
+# Under an extended (llama) descriptor the embedding is the token row alone (RoPE has no
+# pos_emb; the position is applied inside attention) and the final norm is RMSNorm at the
+# descriptor's eps, built as 1/N as rupantara builds it; ru_block_fwd runs the llama block.
+# For a GPT-2 descriptor every step is the call it was. The llama commands hold f x head
+# to rupantara's own ru_model_fwd_n logits, bit for bit. Returns f, or 0 for a cfg
+# rupantara rejects, a token outside [0, V), or a LayerNorm at a non-default eps.
 fn anuk_frozen_features(cfg, params, tokens, T): i64 {
     # these are rupantara's leaf kernels, which take dims on trust: check once
     # (1.2.2; every caller passes an already-checked cfg)
     if (ru_cfg_check(cfg) != RU_OK()) { return 0; }
+    if ((ru_cfg_norm_kind(cfg) == 0) && (ru_cfg_norm_eps_inv(cfg) != 100000)) { return 0; }
+    var V = ru_cfg_v(cfg);
+    var ti = 0;
+    while (ti < T) {
+        var tk = load64(tokens + ti * 8);
+        if ((tk < 0) || (tk >= V)) { return 0; }
+        ti = ti + 1;
+    }
     var C = ru_cfg_c(cfg);
     var NL = ru_cfg_nl(cfg);
     var TC = T * C;
@@ -137,14 +151,27 @@ fn anuk_frozen_features(cfg, params, tokens, T): i64 {
     var arena = t_alloc(ru_attn_arena_size(T, C, ru_cfg_nh(cfg), ru_cfg_nkv(cfg)));
     var f = t_alloc(TC);
     var meanf = t_alloc(T); var rstdf = t_alloc(T);
-    ru_embed_fwd(tokens, ru_p_tokemb(params), ru_p_posemb(params, cfg), xb, T, C);
+    if (ru_cfg_pos_kind(cfg) == 1) {
+        var t = 0;
+        while (t < T) {
+            memcpy(xb + t * C * 8, ru_p_tokemb(params) + load64(tokens + t * 8) * C * 8, C * 8);
+            t = t + 1;
+        }
+    } else {
+        ru_embed_fwd(tokens, ru_p_tokemb(params), ru_p_posemb(params, cfg), xb, T, C);
+    }
     var L = 0;
     while (L < NL) {
         var pblk = params + ru_blk_base(cfg, L) * 8;
         ru_block_fwd(cfg, pblk, xb, xb, a, attn_out, bsc, mlp_out, fc, gg, m1, r1, m2, r2, arena);
         L = L + 1;
     }
-    ru_ln_fwd(xb, ru_p_lnfg(params, cfg), ru_p_lnfb(params, cfg), f, meanf, rstdf, T, C);
+    if (ru_cfg_norm_kind(cfg) == 1) {
+        var eps = f64_div(f64_from(1), f64_from(ru_cfg_norm_eps_inv(cfg)));
+        ru_rms_fwd(xb, ru_p_lnfg(params, cfg), f, rstdf, T, C, eps);
+    } else {
+        ru_ln_fwd(xb, ru_p_lnfg(params, cfg), ru_p_lnfb(params, cfg), f, meanf, rstdf, T, C);
+    }
     return f;
 }
 
@@ -158,21 +185,44 @@ fn anuk_gpt2_lora(path): i64 {
     var V = ru_cfg_v(cfg);
     var C = ru_cfg_c(cfg);
     var NL = ru_cfg_nl(cfg);
-    var np = ru_params_count(cfg);
-    var ck0 = _lora_xor_checksum(params, np);
     _anuk_sput("lora: model V="); _anuk_puti(V);
     _anuk_sput(" C="); _anuk_puti(C);
     _anuk_sput(" NL="); _anuk_puti(NL);
     _anuk_sput(" T="); _anuk_puti(T); _anuk_sput("\n");
+    return _anuk_lora_core(cfg, params, T, 0);
+}
+
+# The head-adapter fine-tune over an imported model (cfg, params at context T), shared
+# by gpt2-lora and (1.8.x) llama-lora. check = 1 first holds the frozen features x head to
+# rupantara's ru_model_fwd_n logits, bit for bit, and fails on any difference (llama-lora;
+# gpt2-lora's report is unchanged). Returns 0 on PASS, 1 otherwise.
+fn _anuk_lora_core(cfg, params, T, check): i64 {
+    var V = ru_cfg_v(cfg);
+    var C = ru_cfg_c(cfg);
+    var np = ru_params_count(cfg);
+    var ck0 = _lora_xor_checksum(params, np);
 
     # fixed input (the gpt2 command's pattern) + next-token targets
     var tokens = _anuk_demo_tokens(T, V);
     var targets = _anuk_demo_targets(tokens, T);
 
-    # ---- frozen forward, ONCE: f = final-LN output; base logits = head(f) ----
+    # ---- frozen forward, ONCE: f = final-norm output; base logits = head(f) ----
     var f = anuk_frozen_features(cfg, params, tokens, T);
+    if (f == 0) { _anuk_eput("lora: the frozen forward refused the model\n"); return 1; }
     var base_logits = t_alloc(T * V);
-    ru_head_fwd(f, ru_p_tokemb(params), base_logits, T, C, V);
+    ru_head_fwd(f, ru_p_head(params, cfg), base_logits, T, C, V);
+    if (check == 1) {
+        var mf = t_alloc(T * V);
+        if (ru_model_fwd_n(cfg, params, tokens, T, mf, 0) != RU_OK()) {
+            _anuk_eput("lora: the model forward rejected the input\n");
+            return 1;
+        }
+        var fd = 0;
+        var fi = 0;
+        while (fi < T * V) { if (load64(mf + fi * 8) != load64(base_logits + fi * 8)) { fd = fd + 1; } fi = fi + 1; }
+        _anuk_sput("frozen features x head vs model forward: logit diffs="); _anuk_puti(fd); _anuk_sput("\n");
+        if (fd != 0) { _anuk_sput("RESULT: LoRA FAIL (the features are not the model's)\n"); return 1; }
+    }
 
     # baseline: how many positions does the FROZEN model already predict?
     var match0 = anuk_argmax_matches(base_logits, targets, T, V);

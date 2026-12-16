@@ -9,6 +9,9 @@
 #   make llama-fidelity — SmolLM2-135M vs the two HF fixtures + batch == decode (1.8.x;
 #                    needs ~/models/smollm2-135m with its config.json)
 #   make tinyllama-fidelity — the same on TinyLlama-1.1B (~/models/tinyllama-1.1b; ~13 GB RAM)
+#   make llama-adapt / tinyllama-adapt — llama-lora + llama-qlora (TinyLlama's QLoRA ~19 GB RAM)
+#   make llama-qgguf — quantized llama GGUF == ggml's dequantization, + drift (needs the files
+#                    tests/oracle/gen_llama_quants.sh --oracle writes; LLAMA_QWORK = its work dir)
 #   make llama-cross / tinyllama-cross — the GGUF door + both doors bit-identical (needs
 #                    model.gguf from tests/oracle/gen_llama_gguf.sh; TinyLlama ~20 GB RAM)
 #   make clean   — scrub build/
@@ -58,6 +61,34 @@ llama-cross: build
 	./build/anukulana llama-gguf $(LLAMA_GGUF)
 	./build/anukulana llama-cross $(LLAMA_MODEL) $(LLAMA_GGUF)
 
+# Quantized llama GGUF (1.8.x): for each of the ten files tests/oracle/gen_llama_quants.sh
+# writes beside $(LLAMA_MODEL), its import must equal ggml's own F32 dequantization of it
+# (the --oracle files in $(LLAMA_QWORK)) with 0 params differing; then the drift against the
+# original weights and HF's fixture argmax is reported, not gated. Each run's output is kept
+# in build/llama-qgguf.out (overwritten each time).
+LLAMA_QWORK ?= /tmp/llama-work
+LLAMA_QTYPES = q8_0 q5_1 q5_0 q4_1 q4_0 q2_k q3_k_m q4_k_m q5_k_m q6_k
+.PHONY: llama-qgguf
+llama-qgguf: build
+	@d=$$(dirname $(LLAMA_MODEL)); out=build/llama-qgguf.out; \
+	for t in $(LLAMA_QTYPES); do \
+	  ./build/anukulana llama-qgguf $(LLAMA_QWORK)/model-$$t-ggml-f32.gguf $$d/model-$$t.gguf > $$out 2>&1 || \
+	    { cat $$out; echo "llama-qgguf: $$t failed against ggml's dequantization"; exit 1; }; \
+	  grep -q 'differing 0,' $$out || { cat $$out; echo "llama-qgguf: $$t differs from ggml"; exit 1; }; \
+	  echo "$$t: == ggml's dequantization ($$(grep -o 'params [0-9]*, differing 0' $$out))"; \
+	  ./build/anukulana llama-qgguf $(LLAMA_MODEL) $$d/model-$$t.gguf \
+	    --fixture tests/fixtures/llama_oracle_v1.bin > $$out 2>&1 || { cat $$out; exit 1; }; \
+	  grep -E '^(weights vs|fixture)' $$out | sed "s/^/  $$t /"; \
+	done
+
+# LoRA and QLoRA over a llama import (1.8.x): the head adapter must adapt 8/8 over the frozen
+# base and over its NF4-quantized copy, after the frozen features x head equal rupantara's own
+# forward bit for bit.
+.PHONY: llama-adapt
+llama-adapt: build
+	./build/anukulana llama-lora $(LLAMA_MODEL)
+	./build/anukulana llama-qlora $(LLAMA_MODEL)
+
 # The same three on TinyLlama-1.1B (1.8.x): the untied head at scale, 22 layers, GQA 32/4.
 # Needs ~/models/tinyllama-1.1b (4.4 GB) and about 10 GB of free memory (f64 params, 8.8 GB).
 TINYLLAMA_MODEL ?= $(HOME)/models/tinyllama-1.1b/model.safetensors
@@ -66,6 +97,13 @@ tinyllama-fidelity: build
 	./build/anukulana llama-oracle $(TINYLLAMA_MODEL) tests/fixtures/tinyllama_oracle_v1.bin
 	./build/anukulana llama-oracle $(TINYLLAMA_MODEL) tests/fixtures/tinyllama_oracle_f64_v1.bin --f64
 	./build/anukulana llama $(TINYLLAMA_MODEL)
+
+# LoRA / QLoRA over TinyLlama (its untied head). QLoRA holds the f64 base and its NF4 copy at
+# once, about 19 GB, so a local gate; llama-lora alone fits a CI runner.
+.PHONY: tinyllama-adapt
+tinyllama-adapt: build
+	./build/anukulana llama-lora $(TINYLLAMA_MODEL)
+	./build/anukulana llama-qlora $(TINYLLAMA_MODEL)
 
 # TinyLlama through both doors. Two imports at once: about 20 GB of memory, so a local
 # gate (a 16 GB CI runner cannot hold it).

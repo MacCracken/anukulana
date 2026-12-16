@@ -36,6 +36,10 @@ fn usage(fd): i64 {
     _u(fd, "  llama <model.safetensors>             llama-architecture import + run (batch==decode)\n");
     _u(fd, "  llama-gguf <model.gguf>               llama import via GGUF + run (batch==decode)\n");
     _u(fd, "  llama-cross <model.safetensors> <model.gguf>  llama cross-format bit-identity gate\n");
+    _u(fd, "  llama-lora <model.{safetensors,gguf}> LoRA head-adapter fine-tune over a frozen llama\n");
+    _u(fd, "  llama-qlora <model.{safetensors,gguf}> QLoRA: adapter over the NF4-quantized llama base\n");
+    _u(fd, "  llama-qgguf <reference> <quantized.gguf> [--fixture <fixture.bin>]\n");
+    _u(fd, "                                        quantized llama GGUF: batch==decode gate + drift report\n");
     _u(fd, "  llama-oracle <model.safetensors> <fixture.bin> [--f64]\n");
     _u(fd, "                                        llama HF-fidelity gate (--f64: the all-float64 fixture)\n");
     _u(fd, "  gpt2-text <model.{safetensors,gguf}> <prompt> [--n <count>] [--vocab <dir>] [--ids]\n");
@@ -202,9 +206,24 @@ fn _gpt2_cross(st_path, gg_path): i64 {
 #   error, the logit drift and the argmax agreement over T_run = 8 positions; with
 #   fix_path (1.6.1, `--fixture`), the agreement with HF's argmax over the HF-oracle
 #   fixture's positions (48 for gpt2_oracle_v1.bin), a steadier measure than the 8.
-fn _anuk_qgguf(ref_path, q_path, fix_path): i64 {
+fn _anuk_qgguf(ref_path, q_path, fix_path): i64 { return _anuk_qgguf_m(0, ref_path, q_path, fix_path); }
+
+# _anuk_qgguf for either model (1.8.x): llama = 0, GPT-2 (`gpt2-qgguf`); 1, llama
+# (`llama-qgguf`: the llama doors, the 24-slot descriptor, the reference's config from the
+# config.json beside it or from its llama.* metadata). Same gates, same report.
+fn _anuk_qgguf_m(llama, ref_path, q_path, fix_path): i64 {
+    var nm = "gpt2-qgguf";
+    var hint = ": no block-typed tensor (use gpt2-gguf or gpt2-cross)\n";
+    var cb = 64;
+    var nslots = 8;
+    if (llama == 1) {
+        nm = "llama-qgguf";
+        hint = ": no block-typed tensor (use llama-gguf or llama-cross)\n";
+        cb = anuk_llama_cfg_bytes();
+        nslots = ru_cfg_slots();
+    }
     var r = gg_open_mmap(q_path);
-    if (r == 0) { _anuk_eput("gpt2-qgguf: cannot open the quantized GGUF\n"); return 1; }
+    if (r == 0) { _anuk_eput(nm); _anuk_eput(": cannot open the quantized GGUF\n"); return 1; }
     var counts = alloc(32 * 8);                 # per ggml type id (gg_open admits < 32)
     var i = 0;
     while (i < 32) { store64(counts + i * 8, 0); i = i + 1; }
@@ -226,28 +245,34 @@ fn _anuk_qgguf(ref_path, q_path, fix_path): i64 {
     }
     _anuk_sput("\n");
     cyr_munmap(load64(r), load64(r + 8));
-    if (nq == 0) { _anuk_eput("gpt2-qgguf: no block-typed tensor (use gpt2-gguf or gpt2-cross)\n"); return 1; }
-    var cfgQ = alloc(64);
-    var pQ = anuk_ggpt2_import(q_path, 0, cfgQ);
-    if (pQ == 0) { _anuk_eput("gpt2-qgguf: quantized import failed (open / infer / pack)\n"); return 1; }
+    if (nq == 0) { _anuk_eput(nm); _anuk_eput(hint); return 1; }
+    var cfgQ = alloc(cb);
+    var pQ = 0;
+    if (llama == 1) { pQ = anuk_llama_gg_import(q_path, 0, cfgQ); }
+    else { pQ = anuk_ggpt2_import(q_path, 0, cfgQ); }
+    if (pQ == 0) { _anuk_eput(nm); _anuk_eput(": quantized import failed (open / infer / pack)\n"); return 1; }
     var head = alloc(16);
     var hn = file_read_all(ref_path, head, 16);
-    if (hn <= 0) { _anuk_eput("gpt2-qgguf: cannot read "); _anuk_eput(ref_path); _anuk_eput("\n"); return 1; }
-    var cfgR = alloc(64);
+    if (hn <= 0) { _anuk_eput(nm); _anuk_eput(": cannot read "); _anuk_eput(ref_path); _anuk_eput("\n"); return 1; }
+    var cfgR = alloc(cb);
     var pR = 0;
     if (streq(_nfs_sniff(head, hn), "gguf") == 1) {
         _anuk_sput("reference: GGUF\n");
-        pR = anuk_ggpt2_import(ref_path, 0, cfgR);
+        if (llama == 1) { pR = anuk_llama_gg_import(ref_path, 0, cfgR); }
+        else { pR = anuk_ggpt2_import(ref_path, 0, cfgR); }
+    } elif (llama == 1) {
+        _anuk_sput("reference: safetensors, config.json beside it\n");
+        pR = anuk_llama_import(ref_path, 0, cfgR);
     } else {
         var nh = anuk_hf_n_head(_cv_hf_config(ref_path), 12);
         _anuk_sput("reference: safetensors, heads "); _anuk_puti(nh); _anuk_sput("\n");
         pR = anuk_gpt2_import(ref_path, nh, 0, cfgR);
     }
-    if (pR == 0) { _anuk_eput("gpt2-qgguf: reference import failed\n"); return 1; }
+    if (pR == 0) { _anuk_eput(nm); _anuk_eput(": reference import failed\n"); return 1; }
     var k = 0;
-    while (k < 8) {
+    while (k < nslots) {
         if (load64(cfgR + k * 8) != load64(cfgQ + k * 8)) {
-            _anuk_eput("gpt2-qgguf: config mismatch at field "); _anuk_eput_int(k); _anuk_eput("\n");
+            _anuk_eput(nm); _anuk_eput(": config mismatch at field "); _anuk_eput_int(k); _anuk_eput("\n");
             return 1;
         }
         k = k + 1;
@@ -275,7 +300,7 @@ fn _anuk_qgguf(ref_path, q_path, fix_path): i64 {
     _anuk_sput("batch forward vs KV-cache decode (quantized): logit diffs="); _anuk_puti(diffs); _anuk_sput("\n");
     var LR = alloc(T_run * V * 8);
     if (ru_model_fwd_n(cfgR, pR, tokens, T_run, LR, 0) != RU_OK()) {
-        _anuk_eput("gpt2-qgguf: reference forward rejected the input\n");
+        _anuk_eput(nm); _anuk_eput(": reference forward rejected the input\n");
         return 1;
     }
     var lmax = f64_from(0);
@@ -303,7 +328,7 @@ fn _anuk_qgguf(ref_path, q_path, fix_path): i64 {
     if (fix_path != 0) {
         var fo = alloc(16);
         var qm = anuk_oracle_agreement(fix_path, cfgQ, pQ, fo);
-        if (qm < 0) { _anuk_eput("gpt2-qgguf: --fixture: unreadable, or not this model's\n"); return 1; }
+        if (qm < 0) { _anuk_eput(nm); _anuk_eput(": --fixture: unreadable, or not this model's\n"); return 1; }
         var rm = anuk_oracle_agreement(fix_path, cfgR, pR, alloc(16));
         _anuk_sput("fixture ("); _anuk_puti(load64(fo)); _anuk_sput(" positions): argmax == HF's at ");
         _anuk_puti(qm); _anuk_sput("/"); _anuk_puti(load64(fo));
@@ -669,6 +694,27 @@ fn main(): i64 {
             qfix = argv(5);
         }
         return _anuk_qgguf(argv(2), argv(3), qfix);
+    }
+    if (streq(cmd, "llama-lora") == 1) {
+        if (_need(3, "anukulana: llama-lora needs a <model.{safetensors,gguf}>\n") == 0) { return 1; }
+        return anuk_llama_lora(argv(2));
+    }
+    if (streq(cmd, "llama-qlora") == 1) {
+        if (_need(3, "anukulana: llama-qlora needs a <model.{safetensors,gguf}>\n") == 0) { return 1; }
+        return anuk_llama_qlora(argv(2));
+    }
+    if (streq(cmd, "llama-qgguf") == 1) {
+        if (_need(4, "anukulana: llama-qgguf needs <reference model> <quantized.gguf>\n") == 0) { return 1; }
+        var lqfix = 0;
+        if (argc() >= 5) {
+            if (streq(argv(4), "--fixture") == 0 || argc() > 6) {
+                _anuk_eput("anukulana: llama-qgguf: unknown option (only --fixture <fixture.bin>)\n");
+                return 2;
+            }
+            if (_need(6, "anukulana: --fixture needs a <fixture.bin>\n") == 0) { return 1; }
+            lqfix = argv(5);
+        }
+        return _anuk_qgguf_m(1, argv(2), argv(3), lqfix);
     }
     if (streq(cmd, "convert") == 1) {
         if (_need(4, "anukulana: convert needs <model.{safetensors,gguf}> <out.tula> [--sk <key>]\n") == 0) {

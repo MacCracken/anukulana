@@ -585,3 +585,40 @@ fn anuk_llama_oracle(model_path, fix_path, f64): i64 {
     if (f64 == 1) { gate = ORACLE_GATE_MAXREL_F64(); }
     return _orc_gate(fb, load64(nsb), load64(tb), load64(vb), cfg, params, gate);
 }
+
+# A llama import from either door, by the file's magic: a GGUF (llama.* metadata) or HF
+# safetensors (the config.json beside it). cfg: anuk_llama_cfg_bytes() bytes; T_run as in
+# anuk_llama_cfg. Returns the params, or 0 with a message.
+fn anuk_llama_import_any(path, T_run, cfg): i64 {
+    var head = alloc(16);
+    var hn = file_read_all(path, head, 16);
+    if (hn <= 0) { _anuk_eput("llama: cannot read "); _anuk_eput(path); _anuk_eput("\n"); return 0; }
+    if (streq(_nfs_sniff(head, hn), "gguf") == 1) { return anuk_llama_gg_import(path, T_run, cfg); }
+    return anuk_llama_import(path, T_run, cfg);
+}
+
+# `llama-lora <model>` (1.8.x): the head-adapter fine-tune over a frozen llama import (either
+# door), at context 8. The adapter is gpt2-lora's (src/lora_demo.cyr), on the tied or untied
+# head; it first requires the frozen features x head to equal rupantara's own forward, bit
+# for bit. Returns 0 on PASS, 1 otherwise.
+fn anuk_llama_lora(path): i64 {
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    var T = 8;
+    var params = anuk_llama_import_any(path, T, cfg);
+    if (params == 0) { _anuk_eput("lora: llama import failed\n"); return 1; }
+    anuk_llama_describe(cfg);
+    _anuk_sput("lora: llama T="); _anuk_puti(T); _anuk_sput("\n");
+    return _anuk_lora_core(cfg, params, T, 1);
+}
+
+# `llama-qlora <model>` (1.8.x): QLoRA over a llama import (either door), at context 8: the
+# whole packed base NF4-quantized (tula's codec + double-quantized scales) and the same head
+# adapter trained over the 4-bit base. Returns 0 on PASS, 1 otherwise.
+fn anuk_llama_qlora(path): i64 {
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    var T = 8;
+    var params = anuk_llama_import_any(path, T, cfg);
+    if (params == 0) { _anuk_eput("qlora: llama import failed\n"); return 1; }
+    anuk_llama_describe(cfg);
+    return _anuk_qlora_core(cfg, params, T, 1);
+}
