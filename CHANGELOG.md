@@ -6,6 +6,58 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-15
+
+Onto rupantara 0.7.1 (roadmap 1.7.x). rupantara's 0.7.x settled the API shape its 1.0 freezes;
+anukulana takes the dependency move and the public layout names. Every real-checkpoint output is
+unchanged. The tula files it writes differ from 1.6.2's only in the version they record.
+
+### Changed
+
+- **`[deps.rupantara]` 0.6.1 → 0.7.1.** `cyrius.lock` is re-pinned to the 0.7.1 tag's commit; only
+  that line moved. None of rupantara's 93 new function names collides with anukulana or any vendored
+  library.
+- **The layout helpers use rupantara's public names** (rupantara ADR 0006).
+  - **The rename:** all 233 calls to the 29 underscore helpers (`_cfg_*`, `_ru_o_*`, `_p_*`, `_b?`,
+    `_ru_blk_base`) now use `ru_cfg_*`, `ru_o_*`, `ru_p_*`, `ru_p_b?` and `ru_blk_base`.
+  - **How:** a mechanical rename of whole identifiers, following the alias table read from
+    rupantara's own source (each underscore name is a one-line alias of its public name).
+  - **Files:** 10 source files and 6 test files (`tests/common.cyr` and five suites).
+  - **Why:** rupantara keeps the underscore names through 1.x, so nothing broke; the rename keeps
+    anukulana off private-looking names in the surface rupantara 1.0 freezes.
+  - **Size:** the DCE binary is 4,096 bytes smaller (958,640 → 954,544), one alias call fewer per
+    site. Not a speed claim: the import benchmarks were run but not compared.
+
+### Decided, no change needed
+
+- **The config descriptor** (rupantara ADR 0005). The 8-slot descriptor, the 64-byte `cfg` and the
+  checkpoint's F64 `[8]` are untouched. The extended 24-slot form is opt-in, and a llama import
+  (1.8.x) is where anukulana first needs it.
+- **The allocating entries** (rupantara ADR 0007). `ru_model_fwd`, `ru_model_fwd_n` and
+  `ru_model_fwd_row` stay in rupantara's 1.x surface. `gpt2-oracle` and `gpt2-cross` keep their
+  bounded calls.
+
+### Verified
+
+- **Every suite:** 691 passed, 0 failed, the same as before the move, on x86_64 and again under
+  qemu-aarch64 (all 11 suites; CI's aarch64 lane is native).
+- **Quality gates:** `make fmt-check`, `lint`, `vet` and `doc` are clean, and `make bench` runs.
+- **A golden comparison of every real-checkpoint command** against the 1.6.2 binary on rupantara
+  0.6.1. The 14 commands, on GPT-2:
+  - `gpt2`, `gpt2-oracle`, `gpt2-lora`, `gpt2-qlora` and `gpt2-tula`;
+  - `gpt2-gguf` and `gpt2-cross`;
+  - `gpt2-qgguf` on Q8_0 (with the fixture), Q4_K_M and Q2_K;
+  - `convert`, then `gpt2-load`;
+  - `gpt2-text` through both doors.
+
+  Their output is identical after the pin move and again after the rename. Only the echoed output
+  paths and the wall-clock ms-per-token line differ. `make text-gate`: 4 passed.
+- **The tula files differ only in the version they record.** The checkpoint, the adapter and the
+  converted model carry `anukulana.version` in their signed metadata, which is now `1.7.0`, so
+  their bytes and signatures change. Before the version bump all three hashed the same as 1.6.2's.
+  As a control, the 1.7.0 tree with the packed version set back to 10602 writes all three
+  byte-identical to 1.6.2's.
+
 ## [1.6.2] - 2026-12-12
 
 Text in, text out. `gpt2-text` continues a text prompt with GPT-2's own tokenizer (akshara

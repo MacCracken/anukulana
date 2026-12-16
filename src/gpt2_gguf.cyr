@@ -129,61 +129,62 @@ fn anuk_ggpt2_infer_cfg(r, cfg, T_run): i64 {
 
 # pack the GGUF checkpoint onto rupantara's layout. Returns 0 | -1.
 fn anuk_ggpt2_pack(r, cfg, params): i64 {
-    var V = _cfg_V(cfg);
-    var C = _cfg_C(cfg);
-    var T = _cfg_T(cfg);
-    var NL = _cfg_NL(cfg);
-    var F = _cfg_F(cfg);
+    var V = ru_cfg_v(cfg);
+    var C = ru_cfg_c(cfg);
+    var T = ru_cfg_t(cfg);
+    var NL = ru_cfg_nl(cfg);
+    var F = ru_cfg_f(cfg);
     # embeddings: widen straight into params (no transpose, no scratch)
     var te = gg_find(r, "token_embd.weight");
     if (te == 0) { return 0 - 1; }
     if (gg_entry_ndim(te) != 2) { return 0 - 1; }
     if (gg_entry_dim(te, 0) != C) { return 0 - 1; }
     if (gg_entry_dim(te, 1) != V) { return 0 - 1; }
-    if (gg_read_f64(r, te, _p_tokemb(params)) != V * C) { return 0 - 1; }
+    if (gg_read_f64(r, te, ru_p_tokemb(params)) != V * C) { return 0 - 1; }
     var pe = gg_find(r, "position_embd.weight");
     if (pe == 0) { return 0 - 1; }
     if (gg_entry_ndim(pe) != 2) { return 0 - 1; }
     if (gg_entry_dim(pe, 0) != C) { return 0 - 1; }
     if (gg_entry_dim(pe, 1) < T) { return 0 - 1; }
     # the first T rows are the first T*C elements
-    if (gg_read_f64_range(r, pe, 0, T * C, _p_posemb(params, cfg)) != T * C) { return 0 - 1; }
+    if (gg_read_f64_range(r, pe, 0, T * C, ru_p_posemb(params, cfg)) != T * C) { return 0 - 1; }
     var rowbuf = t_alloc(C + F);                             # one widened source row
     var namebuf = alloc(96);
     var L = 0;
     while (L < NL) {
-        var pblk = params + _ru_blk_base(cfg, L) * 8;
+        var pblk = params + ru_blk_base(cfg, L) * 8;
         var ln1g = _ggpt2_name(namebuf, L, "attn_norm.weight");
-        if (_ggpt2_vec(r, ln1g, pblk + _ru_o_ln1g(cfg) * 8, C) != 0) { return 0 - 1; }
+        if (_ggpt2_vec(r, ln1g, pblk + ru_o_ln1g(cfg) * 8, C) != 0) { return 0 - 1; }
         var ln1b = _ggpt2_name(namebuf, L, "attn_norm.bias");
-        if (_ggpt2_vec(r, ln1b, pblk + _ru_o_ln1b(cfg) * 8, C) != 0) { return 0 - 1; }
+        if (_ggpt2_vec(r, ln1b, pblk + ru_o_ln1b(cfg) * 8, C) != 0) { return 0 - 1; }
         # fused qkv ne = [C, 3C] -> Wq/Wk/Wv [C, C] (transpose + out-range split)
         var qkvw = _ggpt2_name(namebuf, L, "attn_qkv.weight");
-        if (_ggpt2_mat_t(r, qkvw, pblk + _ru_o_Wq(cfg) * 8, C, C, 0, 3 * C, rowbuf) != 0) { return 0 - 1; }
-        if (_ggpt2_mat_t(r, qkvw, pblk + _ru_o_Wk(cfg) * 8, C, C, C, 3 * C, rowbuf) != 0) { return 0 - 1; }
-        if (_ggpt2_mat_t(r, qkvw, pblk + _ru_o_Wv(cfg) * 8, C, C, 2 * C, 3 * C, rowbuf) != 0) { return 0 - 1; }
+        if (_ggpt2_mat_t(r, qkvw, pblk + ru_o_wq(cfg) * 8, C, C, 0, 3 * C, rowbuf) != 0) { return 0 - 1; }
+        if (_ggpt2_mat_t(r, qkvw, pblk + ru_o_wk(cfg) * 8, C, C, C, 3 * C, rowbuf) != 0) { return 0 - 1; }
+        if (_ggpt2_mat_t(r, qkvw, pblk + ru_o_wv(cfg) * 8, C, C, 2 * C, 3 * C, rowbuf) != 0) { return 0 - 1; }
         var qkvb = _ggpt2_name(namebuf, L, "attn_qkv.bias");
-        if (_ggpt2_qkv_bias(r, qkvb, _bq(cfg, pblk), _bk(cfg, pblk), _bv(cfg, pblk), C) != 0) { return 0 - 1; }
+        var qkvr = _ggpt2_qkv_bias(r, qkvb, ru_p_bq(cfg, pblk), ru_p_bk(cfg, pblk), ru_p_bv(cfg, pblk), C);
+        if (qkvr != 0) { return 0 - 1; }
         var wo = _ggpt2_name(namebuf, L, "attn_output.weight");
-        if (_ggpt2_mat_t(r, wo, pblk + _ru_o_Wo(cfg) * 8, C, C, 0, C, rowbuf) != 0) { return 0 - 1; }
+        if (_ggpt2_mat_t(r, wo, pblk + ru_o_wo(cfg) * 8, C, C, 0, C, rowbuf) != 0) { return 0 - 1; }
         var bo = _ggpt2_name(namebuf, L, "attn_output.bias");
-        if (_ggpt2_vec(r, bo, _bo(cfg, pblk), C) != 0) { return 0 - 1; }
+        if (_ggpt2_vec(r, bo, ru_p_bo(cfg, pblk), C) != 0) { return 0 - 1; }
         var ln2g = _ggpt2_name(namebuf, L, "ffn_norm.weight");
-        if (_ggpt2_vec(r, ln2g, pblk + _ru_o_ln2g(cfg) * 8, C) != 0) { return 0 - 1; }
+        if (_ggpt2_vec(r, ln2g, pblk + ru_o_ln2g(cfg) * 8, C) != 0) { return 0 - 1; }
         var ln2b = _ggpt2_name(namebuf, L, "ffn_norm.bias");
-        if (_ggpt2_vec(r, ln2b, pblk + _ru_o_ln2b(cfg) * 8, C) != 0) { return 0 - 1; }
+        if (_ggpt2_vec(r, ln2b, pblk + ru_o_ln2b(cfg) * 8, C) != 0) { return 0 - 1; }
         var wfc = _ggpt2_name(namebuf, L, "ffn_up.weight");
-        if (_ggpt2_mat_t(r, wfc, pblk + _ru_o_Wfc(cfg) * 8, C, F, 0, F, rowbuf) != 0) { return 0 - 1; }
+        if (_ggpt2_mat_t(r, wfc, pblk + ru_o_wfc(cfg) * 8, C, F, 0, F, rowbuf) != 0) { return 0 - 1; }
         var bfc = _ggpt2_name(namebuf, L, "ffn_up.bias");
-        if (_ggpt2_vec(r, bfc, pblk + _ru_o_bfc(cfg) * 8, F) != 0) { return 0 - 1; }
+        if (_ggpt2_vec(r, bfc, pblk + ru_o_bfc(cfg) * 8, F) != 0) { return 0 - 1; }
         var wpr = _ggpt2_name(namebuf, L, "ffn_down.weight");
-        if (_ggpt2_mat_t(r, wpr, pblk + _ru_o_Wproj(cfg) * 8, F, C, 0, C, rowbuf) != 0) { return 0 - 1; }
+        if (_ggpt2_mat_t(r, wpr, pblk + ru_o_wproj(cfg) * 8, F, C, 0, C, rowbuf) != 0) { return 0 - 1; }
         var bpr = _ggpt2_name(namebuf, L, "ffn_down.bias");
-        if (_ggpt2_vec(r, bpr, pblk + _ru_o_bproj(cfg) * 8, C) != 0) { return 0 - 1; }
+        if (_ggpt2_vec(r, bpr, pblk + ru_o_bproj(cfg) * 8, C) != 0) { return 0 - 1; }
         L = L + 1;
     }
-    if (_ggpt2_vec(r, "output_norm.weight", _p_lnfg(params, cfg), C) != 0) { return 0 - 1; }
-    if (_ggpt2_vec(r, "output_norm.bias", _p_lnfb(params, cfg), C) != 0) { return 0 - 1; }
+    if (_ggpt2_vec(r, "output_norm.weight", ru_p_lnfg(params, cfg), C) != 0) { return 0 - 1; }
+    if (_ggpt2_vec(r, "output_norm.bias", ru_p_lnfb(params, cfg), C) != 0) { return 0 - 1; }
     return 0;
 }
 

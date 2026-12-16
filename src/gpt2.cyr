@@ -8,7 +8,7 @@
 # weight [C, 3C] + bias [3C]; rupantara wants separate Wq/Wk/Wv + bq/bk/bv, so we
 # column-split. wte/wpe/LN/GELU/tied-head already match rupantara (learned-abs
 # positions, tanh-GELU, weight-tied unembed). Params are written through
-# rupantara's OWN offset helpers (_ru_o_* / _p_* / _bq..), the layout's single
+# rupantara's OWN layout helpers (ru_o_* / ru_p_* / ru_blk_base, public since 0.7.0), the layout's single
 # source of truth. Full-MHA (nh == nkv, Ckv == C), attn_bias = 1 (GPT-2 has biases).
 
 # decimal itoa into buf; returns digit count.
@@ -225,53 +225,53 @@ fn anuk_gpt2_pack(r, cfg, params): i64 { return _gpt2_pack_src(_gsrc(GSRC_ST(), 
 # The pack over any tensor source with HF GPT-2's names and shapes (1.5.0: shared by
 # the safetensors door and the converted-tula door).
 fn _gpt2_pack_src(src, cfg, params): i64 {
-    var V = _cfg_V(cfg);
-    var C = _cfg_C(cfg);
-    var T = _cfg_T(cfg);
-    var NL = _cfg_NL(cfg);
-    var F = _cfg_F(cfg);
-    var rc = _gpt2_copy(src, "wte.weight", _p_tokemb(params), V, C);
+    var V = ru_cfg_v(cfg);
+    var C = ru_cfg_c(cfg);
+    var T = ru_cfg_t(cfg);
+    var NL = ru_cfg_nl(cfg);
+    var F = ru_cfg_f(cfg);
+    var rc = _gpt2_copy(src, "wte.weight", ru_p_tokemb(params), V, C);
     if (rc != 0) { return rc; }
-    rc = _gpt2_copy_prefix(src, "wpe.weight", _p_posemb(params, cfg), T, C);
+    rc = _gpt2_copy_prefix(src, "wpe.weight", ru_p_posemb(params, cfg), T, C);
     if (rc != 0) { return rc; }
     var namebuf = alloc(64);
     var L = 0;
     while (L < NL) {
-        var pblk = params + _ru_blk_base(cfg, L) * 8;
-        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "ln_1.weight"), pblk + _ru_o_ln1g(cfg) * 8, C, 0);
+        var pblk = params + ru_blk_base(cfg, L) * 8;
+        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "ln_1.weight"), pblk + ru_o_ln1g(cfg) * 8, C, 0);
         if (rc != 0) { return rc; }
-        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "ln_1.bias"), pblk + _ru_o_ln1b(cfg) * 8, C, 0);
+        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "ln_1.bias"), pblk + ru_o_ln1b(cfg) * 8, C, 0);
         if (rc != 0) { return rc; }
         rc = _gpt2_split_qkv(src, _gpt2_name(namebuf, L, "attn.c_attn.weight"),
-          pblk + _ru_o_Wq(cfg) * 8, pblk + _ru_o_Wk(cfg) * 8, pblk + _ru_o_Wv(cfg) * 8, C, C);
+          pblk + ru_o_wq(cfg) * 8, pblk + ru_o_wk(cfg) * 8, pblk + ru_o_wv(cfg) * 8, C, C);
         if (rc != 0) { return rc; }
         rc = _gpt2_split_qkv(src, _gpt2_name(namebuf, L, "attn.c_attn.bias"),
-          _bq(cfg, pblk), _bk(cfg, pblk), _bv(cfg, pblk), 1, C);
+          ru_p_bq(cfg, pblk), ru_p_bk(cfg, pblk), ru_p_bv(cfg, pblk), 1, C);
         if (rc != 0) { return rc; }
         # c_proj (Wo, bo)
-        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "attn.c_proj.weight"), pblk + _ru_o_Wo(cfg) * 8, C, C);
+        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "attn.c_proj.weight"), pblk + ru_o_wo(cfg) * 8, C, C);
         if (rc != 0) { return rc; }
-        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "attn.c_proj.bias"), _bo(cfg, pblk), C, 0);
+        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "attn.c_proj.bias"), ru_p_bo(cfg, pblk), C, 0);
         if (rc != 0) { return rc; }
         # ln_2
-        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "ln_2.weight"), pblk + _ru_o_ln2g(cfg) * 8, C, 0);
+        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "ln_2.weight"), pblk + ru_o_ln2g(cfg) * 8, C, 0);
         if (rc != 0) { return rc; }
-        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "ln_2.bias"), pblk + _ru_o_ln2b(cfg) * 8, C, 0);
+        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "ln_2.bias"), pblk + ru_o_ln2b(cfg) * 8, C, 0);
         if (rc != 0) { return rc; }
         # mlp
-        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "mlp.c_fc.weight"), pblk + _ru_o_Wfc(cfg) * 8, C, F);
+        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "mlp.c_fc.weight"), pblk + ru_o_wfc(cfg) * 8, C, F);
         if (rc != 0) { return rc; }
-        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "mlp.c_fc.bias"), pblk + _ru_o_bfc(cfg) * 8, F, 0);
+        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "mlp.c_fc.bias"), pblk + ru_o_bfc(cfg) * 8, F, 0);
         if (rc != 0) { return rc; }
-        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "mlp.c_proj.weight"), pblk + _ru_o_Wproj(cfg) * 8, F, C);
+        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "mlp.c_proj.weight"), pblk + ru_o_wproj(cfg) * 8, F, C);
         if (rc != 0) { return rc; }
-        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "mlp.c_proj.bias"), pblk + _ru_o_bproj(cfg) * 8, C, 0);
+        rc = _gpt2_copy(src, _gpt2_name(namebuf, L, "mlp.c_proj.bias"), pblk + ru_o_bproj(cfg) * 8, C, 0);
         if (rc != 0) { return rc; }
         L = L + 1;
     }
-    rc = _gpt2_copy(src, "ln_f.weight", _p_lnfg(params, cfg), C, 0);
+    rc = _gpt2_copy(src, "ln_f.weight", ru_p_lnfg(params, cfg), C, 0);
     if (rc != 0) { return rc; }
-    rc = _gpt2_copy(src, "ln_f.bias", _p_lnfb(params, cfg), C, 0);
+    rc = _gpt2_copy(src, "ln_f.bias", ru_p_lnfb(params, cfg), C, 0);
     if (rc != 0) { return rc; }
     return 0;
 }
@@ -304,13 +304,13 @@ fn _gpt2_split_qkv(src, name, q, k, v, rows, C): i64 {
 # (dims[1] = 0 for a 1-D tensor; wpe gets the cfg's T rows). Returns 0, or -1 for
 # i out of range.
 fn _gpt2_spec(cfg, i, namebuf, dims): i64 {
-    var C = _cfg_C(cfg);
-    var F = _cfg_F(cfg);
-    var NL = _cfg_NL(cfg);
+    var C = ru_cfg_c(cfg);
+    var F = ru_cfg_f(cfg);
+    var NL = ru_cfg_nl(cfg);
     store64(dims + 8, 0);
     if (i < 0) { return 0 - 1; }
-    if (i == 0) { _gpt2_lit(namebuf, "wte.weight"); store64(dims, _cfg_V(cfg)); store64(dims + 8, C); return 0; }
-    if (i == 1) { _gpt2_lit(namebuf, "wpe.weight"); store64(dims, _cfg_T(cfg)); store64(dims + 8, C); return 0; }
+    if (i == 0) { _gpt2_lit(namebuf, "wte.weight"); store64(dims, ru_cfg_v(cfg)); store64(dims + 8, C); return 0; }
+    if (i == 1) { _gpt2_lit(namebuf, "wpe.weight"); store64(dims, ru_cfg_t(cfg)); store64(dims + 8, C); return 0; }
     var j = i - 2;
     if (j < 12 * NL) {
         var L = j / 12;
@@ -352,8 +352,8 @@ fn anuk_gpt2_import(path, nh, T_run, cfg): i64 {
     if (r == 0) { return 0; }
     if (anuk_gpt2_infer_cfg(r, cfg, nh) != 0) { return 0; }
     var Tc = T_run;
-    if (T_run == 0) { Tc = _cfg_T(cfg); }   # the file's context (wpe rows)
-    ru_cfg_init(cfg, _cfg_V(cfg), _cfg_C(cfg), Tc, nh, nh, _cfg_NL(cfg), _cfg_F(cfg), 1);
+    if (T_run == 0) { Tc = ru_cfg_t(cfg); }   # the file's context (wpe rows)
+    ru_cfg_init(cfg, ru_cfg_v(cfg), ru_cfg_c(cfg), Tc, nh, nh, ru_cfg_nl(cfg), ru_cfg_f(cfg), 1);
     if (ru_cfg_check(cfg) != RU_OK()) { return 0; }       # T_run re-checked
     var np = ru_params_count(cfg);
     var params = mmap_anon(np * 8);          # ~1 GB for GPT-2-small -> bypass ALLOC_MAX
@@ -432,7 +432,7 @@ fn anuk_argmax_matches(logits, targets, T, V): i64 {
 # every return code.
 fn anuk_decode_check(cfg, params, tokens, Lb): i64 {
     if (cfg == 0) { return RU_ERR_CFG(); }
-    return anuk_decode_check_n(cfg, params, tokens, _cfg_T(cfg), Lb);
+    return anuk_decode_check_n(cfg, params, tokens, ru_cfg_t(cfg), Lb);
 }
 
 # anuk_decode_check over the first n positions of the window (1 <= n <= T), so a model
@@ -443,7 +443,7 @@ fn anuk_decode_check(cfg, params, tokens, Lb): i64 {
 fn anuk_decode_check_n(cfg, params, tokens, n, Lb): i64 {
     if (cfg == 0) { return RU_ERR_CFG(); }
     var T = n;
-    var V = _cfg_V(cfg);
+    var V = ru_cfg_v(cfg);
     var nsc = ru_model_scratch_count(cfg);
     var ndc = ru_decode_scratch_count(cfg);
     var nkv = ru_decode_kv_count(cfg);

@@ -194,8 +194,8 @@ fn test_vocab_load(): i64 {
 # context, which no context bug can change: test_greedy checks the ids vary.
 fn tg_fill(cfg, p): i64 {
     var n = ru_params_count(cfg);
-    var C = _cfg_C(cfg);
-    var emb = (_cfg_V(cfg) + _cfg_T(cfg)) * C;
+    var C = ru_cfg_c(cfg);
+    var emb = (ru_cfg_v(cfg) + ru_cfg_t(cfg)) * C;
     var s = 88172645463325252;
     var i = 0;
     while (i < n) {
@@ -234,8 +234,8 @@ fn tg_distinct(out, n): i64 {
 # The greedy continuation recomputed from scratch: at every step the full forward over the
 # whole sequence, argmax of the last row. Returns how many ids it wrote to out.
 fn tg_recompute(cfg, params, ids, np, n_new, out): i64 {
-    var V = _cfg_V(cfg);
-    var T = _cfg_T(cfg);
+    var V = ru_cfg_v(cfg);
+    var T = ru_cfg_t(cfg);
     var seq = alloc(8 * (T + 1));
     var logits = alloc(8 * V * T);
     var i = 0;

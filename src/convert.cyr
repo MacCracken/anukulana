@@ -185,14 +185,14 @@ fn anuk_hf_n_head(text, fallback): i64 {
 # streamed write. Returns 0 or -1.
 fn _cv_finish(b, cfg, src_path, out_path, sk): i64 {
     var cfgv = t_alloc(8);
-    store64(cfgv + 0 * 8, f64_from(_cfg_V(cfg)));
-    store64(cfgv + 1 * 8, f64_from(_cfg_C(cfg)));
-    store64(cfgv + 2 * 8, f64_from(_cfg_T(cfg)));
-    store64(cfgv + 3 * 8, f64_from(_cfg_nh(cfg)));
-    store64(cfgv + 4 * 8, f64_from(_cfg_nkv(cfg)));
-    store64(cfgv + 5 * 8, f64_from(_cfg_NL(cfg)));
-    store64(cfgv + 6 * 8, f64_from(_cfg_F(cfg)));
-    store64(cfgv + 7 * 8, f64_from(_cfg_bias(cfg)));
+    store64(cfgv + 0 * 8, f64_from(ru_cfg_v(cfg)));
+    store64(cfgv + 1 * 8, f64_from(ru_cfg_c(cfg)));
+    store64(cfgv + 2 * 8, f64_from(ru_cfg_t(cfg)));
+    store64(cfgv + 3 * 8, f64_from(ru_cfg_nh(cfg)));
+    store64(cfgv + 4 * 8, f64_from(ru_cfg_nkv(cfg)));
+    store64(cfgv + 5 * 8, f64_from(ru_cfg_nl(cfg)));
+    store64(cfgv + 6 * 8, f64_from(ru_cfg_f(cfg)));
+    store64(cfgv + 7 * 8, f64_from(ru_cfg_bias(cfg)));
     var e = tula_builder_add_checked(b, "cfg", TULA_DT_F64, _nfs_shp1(8), 1, cfgv, 64);
     if (e == 0) { e = _nfs_common_meta(b, "model"); }
     if (e == 0) { e = tula_builder_set_meta(b, "anukulana.layout", "hf-gpt2"); }
@@ -212,7 +212,7 @@ fn _cv_finish(b, cfg, src_path, out_path, sk): i64 {
 
 # a builder sized for the GPT-2 tensor set plus cfg, the metadata and names tables
 # (1.6.1: room for a .scale sidecar beside every tensor)
-fn _cv_builder(cfg): i64 { return tula_builder_new_cap(2 * (4 + 12 * _cfg_NL(cfg)) + 4); }
+fn _cv_builder(cfg): i64 { return tula_builder_new_cap(2 * (4 + 12 * ru_cfg_nl(cfg)) + 4); }
 
 # ---- the safetensors door ------------------------------------------------------
 # Convert the HF GPT-2 safetensors at `src_path` (nh heads: safetensors doesn't
@@ -230,7 +230,7 @@ fn anuk_convert_safetensors(src_path, nh, out_path, sk): i64 {
     if (b == 0) { return 0 - 1; }
     var name = alloc(64);
     var dims = alloc(16);
-    var n = 4 + 12 * _cfg_NL(cfg);
+    var n = 4 + 12 * ru_cfg_nl(cfg);
     var i = 0;
     while (i < n) {
         _gpt2_spec(cfg, i, name, dims);
@@ -258,7 +258,7 @@ fn _cv_gg_name(cfg, i, buf, tr_out): i64 {
     if (i == 0) { return _gpt2_lit(buf, "token_embd.weight"); }
     if (i == 1) { return _gpt2_lit(buf, "position_embd.weight"); }
     var j = i - 2;
-    var NL = _cfg_NL(cfg);
+    var NL = ru_cfg_nl(cfg);
     if (j >= 12 * NL) {
         if (j - 12 * NL == 0) { return _gpt2_lit(buf, "output_norm.weight"); }
         return _gpt2_lit(buf, "output_norm.bias");
@@ -319,12 +319,12 @@ fn anuk_convert_gguf(src_path, out_path, sk): i64 {
     var gname = alloc(96);
     var dims = alloc(16);
     var tr = alloc(8);
-    var n = 4 + 12 * _cfg_NL(cfg);
+    var n = 4 + 12 * ru_cfg_nl(cfg);
     var bufs = alloc(n * 32);                 # (ptr, bytes) of each copy made, 2 per tensor at most
     var nbufs = 0;
     var qmask = 0;                            # the block types met (bit = ggml type)
     var pmask = 0;                            # the ones kept packed (1.6.1: Q8_0)
-    var rowbuf = t_alloc(3 * _cfg_C(cfg) + _cfg_F(cfg));   # any row: C, F or the 3C qkv bias
+    var rowbuf = t_alloc(3 * ru_cfg_c(cfg) + ru_cfg_f(cfg));   # any row: C, F or the 3C qkv bias
     var rc = 0;
     var i = 0;
     while (i < n && rc == 0) {

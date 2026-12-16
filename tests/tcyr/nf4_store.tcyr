@@ -56,8 +56,8 @@ fn test_store(): i64 {
     var i = 0;
     while (i < np) { if (load64(loaded + i * 8) != load64(ref_q + i * 8)) { diffs = diffs + 1; } i = i + 1; }
     assert_eq(diffs, 0, "loaded base bit-identical to the in-memory pipeline");
-    assert_eq(_cfg_V(cfg2), 11, "cfg.V round-trips");
-    assert_eq(_cfg_F(cfg2), 16, "cfg.F round-trips");
+    assert_eq(ru_cfg_v(cfg2), 11, "cfg.V round-trips");
+    assert_eq(ru_cfg_f(cfg2), 16, "cfg.F round-trips");
 
     # ---- trust boundary: wrong pk / tampered byte -----------------------------
     var pk2 = alloc(32);

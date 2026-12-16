@@ -37,10 +37,10 @@ fn test_gpt2_roundtrip(): i64 {
 
     var cfg2 = alloc(64);
     assert_eq(anuk_gpt2_infer_cfg(r, cfg2, nh), 0, "infer_cfg ok");
-    assert_eq(_cfg_V(cfg2), V, "inferred V");
-    assert_eq(_cfg_C(cfg2), C, "inferred C");
-    assert_eq(_cfg_T(cfg2), T, "inferred T");
-    assert_eq(_cfg_NL(cfg2), NL, "inferred NL");
+    assert_eq(ru_cfg_v(cfg2), V, "inferred V");
+    assert_eq(ru_cfg_c(cfg2), C, "inferred C");
+    assert_eq(ru_cfg_t(cfg2), T, "inferred T");
+    assert_eq(ru_cfg_nl(cfg2), NL, "inferred NL");
     assert_eq(ru_params_count(cfg2), np, "inferred params count matches");
 
     var P2 = alloc(np * 8);
@@ -123,29 +123,29 @@ fn test_gpt2_f32_roundtrip(): i64 {
 # mode 1 declares c_attn.weight [3C, C] (transposed), mode 2 declares wpe [2T, C/2],
 # mode 3 gives mlp.c_fc.weight 2F columns (right rows, too many columns)
 fn _export_lie(cfg, P, out_len, mode): i64 {
-    var V = _cfg_V(cfg); var C = _cfg_C(cfg); var T = _cfg_T(cfg);
-    var F = _cfg_F(cfg);
+    var V = ru_cfg_v(cfg); var C = ru_cfg_c(cfg); var T = ru_cfg_t(cfg);
+    var F = ru_cfg_f(cfg);
     var w = _stw_new();
-    _stw_add(w, "wte.weight", _p_tokemb(P), _shp2(V, C), 2);
-    if (mode == 2) { _stw_add(w, "wpe.weight", _p_posemb(P, cfg), _shp2(2 * T, C / 2), 2); }
-    else { _stw_add(w, "wpe.weight", _p_posemb(P, cfg), _shp2(T, C), 2); }
-    var pblk = P + _ru_blk_base(cfg, 0) * 8;
-    _stw_add(w, _nm(0, "ln_1.weight"), pblk + _ru_o_ln1g(cfg) * 8, _shp1(C), 1);
-    _stw_add(w, _nm(0, "ln_1.bias"), pblk + _ru_o_ln1b(cfg) * 8, _shp1(C), 1);
+    _stw_add(w, "wte.weight", ru_p_tokemb(P), _shp2(V, C), 2);
+    if (mode == 2) { _stw_add(w, "wpe.weight", ru_p_posemb(P, cfg), _shp2(2 * T, C / 2), 2); }
+    else { _stw_add(w, "wpe.weight", ru_p_posemb(P, cfg), _shp2(T, C), 2); }
+    var pblk = P + ru_blk_base(cfg, 0) * 8;
+    _stw_add(w, _nm(0, "ln_1.weight"), pblk + ru_o_ln1g(cfg) * 8, _shp1(C), 1);
+    _stw_add(w, _nm(0, "ln_1.bias"), pblk + ru_o_ln1b(cfg) * 8, _shp1(C), 1);
     if (mode == 1) { _stw_add(w, _nm(0, "attn.c_attn.weight"), alloc(3 * C * C * 8), _shp2(3 * C, C), 2); }
     else { _stw_add(w, _nm(0, "attn.c_attn.weight"), alloc(3 * C * C * 8), _shp2(C, 3 * C), 2); }
     _stw_add(w, _nm(0, "attn.c_attn.bias"), alloc(3 * C * 8), _shp1(3 * C), 1);
-    _stw_add(w, _nm(0, "attn.c_proj.weight"), pblk + _ru_o_Wo(cfg) * 8, _shp2(C, C), 2);
-    _stw_add(w, _nm(0, "attn.c_proj.bias"), _bo(cfg, pblk), _shp1(C), 1);
-    _stw_add(w, _nm(0, "ln_2.weight"), pblk + _ru_o_ln2g(cfg) * 8, _shp1(C), 1);
-    _stw_add(w, _nm(0, "ln_2.bias"), pblk + _ru_o_ln2b(cfg) * 8, _shp1(C), 1);
+    _stw_add(w, _nm(0, "attn.c_proj.weight"), pblk + ru_o_wo(cfg) * 8, _shp2(C, C), 2);
+    _stw_add(w, _nm(0, "attn.c_proj.bias"), ru_p_bo(cfg, pblk), _shp1(C), 1);
+    _stw_add(w, _nm(0, "ln_2.weight"), pblk + ru_o_ln2g(cfg) * 8, _shp1(C), 1);
+    _stw_add(w, _nm(0, "ln_2.bias"), pblk + ru_o_ln2b(cfg) * 8, _shp1(C), 1);
     if (mode == 3) { _stw_add(w, _nm(0, "mlp.c_fc.weight"), alloc(2 * F * C * 8), _shp2(C, 2 * F), 2); }
-    else { _stw_add(w, _nm(0, "mlp.c_fc.weight"), pblk + _ru_o_Wfc(cfg) * 8, _shp2(C, F), 2); }
-    _stw_add(w, _nm(0, "mlp.c_fc.bias"), pblk + _ru_o_bfc(cfg) * 8, _shp1(F), 1);
-    _stw_add(w, _nm(0, "mlp.c_proj.weight"), pblk + _ru_o_Wproj(cfg) * 8, _shp2(F, C), 2);
-    _stw_add(w, _nm(0, "mlp.c_proj.bias"), pblk + _ru_o_bproj(cfg) * 8, _shp1(C), 1);
-    _stw_add(w, "ln_f.weight", _p_lnfg(P, cfg), _shp1(C), 1);
-    _stw_add(w, "ln_f.bias", _p_lnfb(P, cfg), _shp1(C), 1);
+    else { _stw_add(w, _nm(0, "mlp.c_fc.weight"), pblk + ru_o_wfc(cfg) * 8, _shp2(C, F), 2); }
+    _stw_add(w, _nm(0, "mlp.c_fc.bias"), pblk + ru_o_bfc(cfg) * 8, _shp1(F), 1);
+    _stw_add(w, _nm(0, "mlp.c_proj.weight"), pblk + ru_o_wproj(cfg) * 8, _shp2(F, C), 2);
+    _stw_add(w, _nm(0, "mlp.c_proj.bias"), pblk + ru_o_bproj(cfg) * 8, _shp1(C), 1);
+    _stw_add(w, "ln_f.weight", ru_p_lnfg(P, cfg), _shp1(C), 1);
+    _stw_add(w, "ln_f.bias", ru_p_lnfb(P, cfg), _shp1(C), 1);
     return _stw_finish(w, out_len);
 }
 

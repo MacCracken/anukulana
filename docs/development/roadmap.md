@@ -5,7 +5,7 @@
 > **reference binary**: it consumes tula (format), rupantara (forward), rosnet (tensors) and
 > sigil (Ed25519), and does not reinvent them.
 >
-> **Where it stands (1.6.2, 2026-12-12).** The whole charter is built and gated on the real GPT-2
+> **Where it stands (1.7.0, 2026-12-15).** The whole charter is built and gated on the real GPT-2
 > checkpoint: import (safetensors and GGUF, bit-identical across both), run, match HF
 > (`gpt2-oracle`), adapt (LoRA, QLoRA/NF4) and persist (signed tula files). All seven commands were
 > re-proven at the current pin in 1.3.0, and 1.4.0 shipped the tula 1.2–1.6 surface (checked adds,
@@ -17,18 +17,22 @@
 > quantized GGUF door: the legacy block types and the K-quants, each matching ggml's own dequantization
 > on the real GPT-2 (0 params differing), packed Q8_0 in `convert`, and a manual CI job for the GGUF
 > gates. 1.6.2 added text in, text out: `gpt2-text` on akshara 1.3.2's GPT-2 tokenizer, matching
-> HF transformers' greedy continuations id for id. The API froze at 1.0.0.
+> HF transformers' greedy continuations id for id. 1.7.0 moved onto rupantara 0.7.1 and its public
+> layout names, with every real-checkpoint output unchanged. The API froze at 1.0.0.
 >
-> **What is next (after 1.6.2).** 1.6.x is complete. The cyrius pin is 6.7.18 and the dependency
-> tags are sigil 3.13.15, tula 1.6.1, rosnet 1.4.1, rupantara 0.6.1 and akshara 1.3.2. Both numbered
-> lines left wait on rupantara:
+> **What is next (after 1.7.0).** The cyrius pin is 6.7.18 and the dependency tags are sigil 3.13.15,
+> tula 1.6.1, rosnet 1.4.1, rupantara **0.7.1** (since 1.7.0) and akshara 1.3.2. rupantara 0.7.x shipped on 2026-12-15, and it moved the llama-class block ahead of
+> its 1.0, so neither numbered line waits on rupantara any more:
 >
-> 1. **1.7.x, onto rupantara 0.7 → 1.0.** It lands as rupantara ships its 0.7.x, which hasn't started.
-> 2. **1.8.x, the llama architecture.** It waits for rupantara's architecture breadth, which rupantara
->    schedules after its 1.0.
+> 1. **1.7.x, onto rupantara 0.7 → 1.0.** The move onto 0.7.1 and its public layout names shipped
+>    in 1.7.0. What is left is to be rupantara's 1.0 consumer gate when it tags `1.0.0-rc.N` (its
+>    0.8.x).
+> 2. **1.8.x, the llama architecture.** **Unblocked:** rupantara 0.7.0's model entries run RMSNorm,
+>    RoPE at any base, SwiGLU and an untied head from an extended descriptor, bit-identical to
+>    attn11's modern block.
 >
-> Until then the unblocked work is anukulana's own in 1.x.x: the bit-identical `lora_adam` hoist and
-> duplicate-name detection in safetensors headers. The asks to other repos were filed in their
+> anukulana's own 1.x.x work is unblocked too: the bit-identical `lora_adam` hoist and duplicate-name
+> detection in safetensors headers. The asks to other repos were filed in their
 > `docs/development/issues/` on 2026-11-09 (Gates / relations).
 >
 > This file lists **remaining work only**. Shipped work is in the [CHANGELOG](../../CHANGELOG.md),
@@ -73,41 +77,54 @@
 
 ---
 
-## 1.7.x — onto rupantara 0.7 → 1.0 (gated on rupantara)
+## 1.7.x — onto rupantara 0.7 → 1.0
 
-rupantara's 0.7.x settles the API shape that its 1.0 freeze will lock. It has not started: rupantara's
-latest tag is 0.6.1, and its roadmap names 0.7.x as next. Each item lands in whichever anukulana minor
-is current when rupantara ships it.
+rupantara's 0.7.x settled the API shape its 1.0 freeze will lock. It shipped on 2026-12-15 (0.7.1),
+with ADRs 0005–0009 accepted. Each item lands in whichever anukulana minor is current when it is done.
 
-- **The config descriptor's growth path.** anukulana sizes every `cfg` at 64 bytes, stores it in
-  checkpoints as F64 `[8]`, and its public entries take a caller-allocated `cfg`. If rupantara grows
-  the descriptor:
-  - the in-repo allocations move to rupantara's size function;
-  - the checkpoint gains the new fields additively (a metadata key or a new tensor);
-  - **a caller-visible size change in anukulana's own API is a 2.0 item** — agree the path with
-    rupantara before 0.7 freezes it.
-- **The layout helpers.** anukulana's source uses 29 of rupantara's underscore helpers (`_cfg_*`,
-  `_ru_o_*`, `_p_*`, `_b?`, `_ru_blk_base`) as its layout API (counted at 1.2.2; rupantara's audit
-  counted 22 before `_cfg_bias` and a few others were in use). Move onto public names if rupantara
-  adds them, or record the frozen underscore set. The current list of 29 is filed with rupantara
-  (`docs/development/issues/2026-11-09-anukulana-uses-29-layout-helpers.md`), whose 0.7.x item
-  still says 22.
-- **The allocating entries.** `gpt2-oracle` and `gpt2-cross` call the allocating `ru_model_fwd_n`
-  (`ru_model_fwd` through 1.5.0): 3 and 2 calls, bounded. Move them to `ru_model_fwd_n_s` if rupantara
-  deprecates the allocating entries.
+- ✅ **The move onto 0.7.1** (shipped in 1.7.0, 2026-12-15). `[deps.rupantara]` 0.6.1 → 0.7.1. Every
+  real-checkpoint output is identical. The three tula files the golden writes differ only in the
+  `anukulana.version` they record (identical when built at 1.6.2's version number).
+- ✅ **The config descriptor's growth path: no anukulana change** (rupantara ADR 0005). The 8-slot
+  descriptor, the 64-byte `cfg` anukulana allocates and the F64 `[8]` it stores in checkpoints are
+  untouched. The growth is an opt-in 24-slot extended form behind a marker in slot 7, and
+  rupantara's setters refuse a plain descriptor and write nothing past byte 64. **The extended form
+  is a 1.8.x question:** a llama checkpoint needs those slots, so 1.8.x decides how a checkpoint
+  stores them (additively: a metadata key or a new tensor). No caller-visible size change in
+  anukulana's API.
+- ✅ **The layout helpers: on the public names** (rupantara ADR 0006; shipped in 1.7.0).
+  - All 233 calls to the 29 underscore helpers (`_cfg_*`, `_ru_o_*`, `_p_*`, `_b?`, `_ru_blk_base`)
+    now use the public names (`ru_cfg_*`, `ru_o_*`, `ru_p_*`, `ru_p_b?`, `ru_blk_base`). The rename
+    was mechanical, matched whole identifiers only, and follows the alias table read from
+    rupantara's own source.
+  - rupantara keeps the underscore names as aliases through 1.x, so nothing depended on the
+    rename. It keeps anukulana off private-looking names in the surface 1.0 freezes.
+- ✅ **The allocating entries: no change** (rupantara ADR 0007). `ru_model_fwd`, `ru_model_fwd_n`
+  and `ru_model_fwd_row` stay in rupantara's 1.x surface as the one-shot convenience.
+  `gpt2-oracle` (3 calls) and `gpt2-cross` (2) call them a bounded number of times, the case
+  ADR 0007 keeps them for.
 - **Be rupantara's 1.0 consumer gate.** Run the fidelity gate and `gpt2-tula` against each
-  `1.0.0-rc.N` (rupantara's 1.0 criterion: "≥1 downstream consumer green on a real model").
+  `1.0.0-rc.N` (rupantara's 1.0 criterion: "≥1 downstream consumer green on a real model"). The rc
+  tags are rupantara's 0.8.x.
 - **Acceptance:** anukulana is green on rupantara's release candidate, and each consumer change that
   rupantara's 0.7.x asks for ships in the anukulana release that adopts it.
 
-## 1.8.x — llama-architecture import (gated on rupantara's architecture breadth)
+## 1.8.x — llama-architecture import (unblocked 2026-12-15)
 
 **Goal:** TinyLlama-class models through both doors. The parsers already handle the files; what is
-missing is the forward and the mapping.
+missing is the mapping (the forward shipped in rupantara 0.7.0).
 
-- **Needs from rupantara** (its backlog, "Architecture breadth"): RoPE positions, RMSNorm, the
-  SwiGLU MLP, an untied LM head (GQA exists), and the extended config from its 0.7.x. rupantara
-  schedules architecture breadth after its 1.0, so this line follows 1.7.x.
+- **From rupantara: shipped in 0.7.0,** ahead of the post-1.0 "architecture breadth" it had
+  scheduled. Its model entries run RMSNorm at any eps, RoPE at any base, the SwiGLU MLP, an untied
+  head, QK-norm and the gate from the extended descriptor (`ru_cfg_slots()`, `ru_cfg_init_ext`, six
+  setters), over MHA/GQA/MQA. The forward is bit-identical to attn11's modern block, which attn11's
+  own `test_rupantara_parity` re-proves against its `model_forward`.
+- **What the importer must do** (rupantara's resolution of attn11's issue):
+  - allocate `ru_cfg_slots()` i64 for a llama `cfg`;
+  - permute Hugging Face Wq / Wk rows from the half-split ("rotate_half") form to the interleaved
+    pairs rupantara rotates;
+  - write zeros into the bias slots and RMSNorm's beta slots, which rupantara keeps;
+  - leave out `pos_emb`, which the RoPE layout does not have.
 - **anukulana side:** a llama mapping for GGUF (`llama.*` KVs, `blk.N.*`) and for HF safetensors
   (`model.layers.N.*`, with the config taken from `config.json` beside it). Add a committed fidelity
   fixture for a small llama-architecture checkpoint, generated once, as `gen_fixture.py` was.
@@ -167,8 +184,9 @@ additive path. Nothing here is scheduled.
 
 - **Source-precision (or f32) packed params.** Every import entry returns an f64 buffer by contract:
   1 GB at 124M params, 8.8 GB at 1.1B. Needs f32 paths in rupantara and rosnet first.
-- **A larger caller-owned config,** if rupantara's descriptor grows and no compatible path exists
-  (see 1.7.x).
+- ~~**A larger caller-owned config,** if rupantara's descriptor grows and no compatible path exists.~~
+  **Not needed:** rupantara ADR 0005 grows it compatibly. The 8-slot `cfg` is unchanged, and a
+  llama `cfg` uses the opt-in extended form (see 1.7.x).
 - **Architecture-generic entry points** (`anuk_import(path, arch, …)` and one `import`-style CLI)
   replacing the GPT-2-named functions and commands. Add them alongside, as aliases, through 1.x once a
   second architecture exists (1.8.x); only removing the old names is 2.0.
@@ -183,8 +201,8 @@ additive path. Nothing here is scheduled.
 - **Dependencies** (all released; tags in `cyrius.cyml`): tula · rupantara · rosnet · sigil ·
   akshara (its GPT-2 profile, for `gpt2-text`) · stdlib bayan / math / ganita / unicode.
 - **Upstream gates on this plan:**
-  - rupantara 0.7 / 0.8 / 1.0 (1.7.x);
-  - rupantara's architecture breadth, after its 1.0 (1.8.x);
+  - rupantara 0.8 / 1.0, its release candidates (1.7.x); 0.7 is met (0.7.1, 2026-12-15);
+  - ~~rupantara's architecture breadth, after its 1.0 (1.8.x)~~: met early, in 0.7.0;
   - tula 1.8 int4 (1.x.x, the 4-bit half of `convert`);
   - rosnet, quantized linears (1.x.x).
 
@@ -201,9 +219,12 @@ additive path. Nothing here is scheduled.
     about 19 MB/s, with the `convert` and `gpt2-load` numbers (1.x.x).
   - **rupantara:** `2026-11-09-anukulana-softmax-exp-cost.md`. `ru_softmax_fwd` over GPT-2's
     vocabulary is 10.1 ms per call, 58 % of it the `f64_exp` builtin (1.x.x). The `exp` is the
-    cyrius builtin, not ganita's, so nothing was filed with ganita.
+    cyrius builtin, not ganita's, so nothing was filed with ganita. **Resolved** in rupantara 0.6.2
+    (2026-12-15): the builtin stays, its cost is recorded, and the softmax is 5.6 % faster, bit for
+    bit; a faster `exp` is on rupantara's backlog.
   - **rupantara:** `2026-11-09-anukulana-uses-29-layout-helpers.md`. The 29 helpers, and what
-    anukulana needs from the config growth path (1.7.x).
+    anukulana needs from the config growth path (1.7.x). **Resolved** in rupantara 0.6.2 and 0.7.0
+    (ADRs 0005 and 0006); anukulana moved onto the public names (1.7.0).
   - **akshara:** `2026-11-09-anukulana-gpt2-pretrained-vocabulary.md`. **Resolved** in akshara
     1.3.2 (2026-12-12) and wired here as `gpt2-text` (1.6.2).
   - **tula:** `2026-11-09-anukulana-per-block-int8-scale-sidecar.md`. The INT8 + F16 `.scale`

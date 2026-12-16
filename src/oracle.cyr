@@ -84,15 +84,15 @@ fn anuk_gpt2_oracle(model_path, fix_path): i64 {
     var cfg = alloc(64);
     var params = anuk_gpt2_import(model_path, 12, 0, cfg);   # full context (1.5.1)
     if (params == 0) { _anuk_eput("oracle: import failed (open / infer / pack)\n"); return 1; }
-    var V = _cfg_V(cfg);
+    var V = ru_cfg_v(cfg);
     if (V != Vf) {
         _anuk_eput("oracle: vocab mismatch — model V="); _anuk_eput_int(V);
         _anuk_eput(" fixture V="); _anuk_eput_int(Vf); _anuk_eput("\n");
         return 1;
     }
     _anuk_sput("oracle: model V="); _anuk_puti(V);
-    _anuk_sput(" C="); _anuk_puti(_cfg_C(cfg));
-    _anuk_sput(" NL="); _anuk_puti(_cfg_NL(cfg));
+    _anuk_sput(" C="); _anuk_puti(ru_cfg_c(cfg));
+    _anuk_sput(" NL="); _anuk_puti(ru_cfg_nl(cfg));
     _anuk_sput(" | fixture seqs="); _anuk_puti(ns);
     _anuk_sput(" T="); _anuk_puti(T); _anuk_sput("\n");
     var Lb = alloc(T * V * 8);
@@ -177,9 +177,9 @@ fn anuk_oracle_agreement(fix_path, cfg, params, out): i64 {
     if (fb == 0) { return 0 - 1; }
     var ns = load64(nsb);
     var T = load64(tb);
-    var V = _cfg_V(cfg);
+    var V = ru_cfg_v(cfg);
     if (load64(vb) != V) { return 0 - 1; }
-    if (T > _cfg_T(cfg)) { return 0 - 1; }
+    if (T > ru_cfg_t(cfg)) { return 0 - 1; }
     var Lb = alloc(T * V * 8);
     var hits = 0;
     var worst = f64_from(0);

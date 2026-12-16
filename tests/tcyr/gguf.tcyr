@@ -111,11 +111,11 @@ fn test_gguf_gpt2_roundtrip(): i64 {
     assert_eq(gg_count(r), 4 + 12 * NL, "tensor count");
     var cfg2 = alloc(64);
     assert_eq(anuk_ggpt2_infer_cfg(r, cfg2, T), 0, "ggpt2 infer_cfg ok");
-    assert_eq(_cfg_V(cfg2), V, "inferred V");
-    assert_eq(_cfg_C(cfg2), C, "inferred C");
-    assert_eq(_cfg_T(cfg2), T, "inferred T");
-    assert_eq(_cfg_NL(cfg2), NL, "inferred NL");
-    assert_eq(_cfg_F(cfg2), 4 * C, "inferred F");
+    assert_eq(ru_cfg_v(cfg2), V, "inferred V");
+    assert_eq(ru_cfg_c(cfg2), C, "inferred C");
+    assert_eq(ru_cfg_t(cfg2), T, "inferred T");
+    assert_eq(ru_cfg_nl(cfg2), NL, "inferred NL");
+    assert_eq(ru_cfg_f(cfg2), 4 * C, "inferred F");
     assert_eq(ru_params_count(cfg2), np, "inferred params count matches");
     var P2 = t_alloc(np);
     assert_eq(anuk_ggpt2_pack(r, cfg2, P2), 0, "anuk_ggpt2_pack ok");
@@ -186,7 +186,7 @@ fn test_gguf_hostile_head_count(): i64 {
 # a 1-layer GPT-2 GGUF whose attn_qkv.weight has `qkv_rows` output rows (3C is
 # right); every other tensor has its proper shape
 fn _gg_model(cfg, qkv_rows, out_len): i64 {
-    var V = _cfg_V(cfg); var C = _cfg_C(cfg); var T = _cfg_T(cfg); var F = _cfg_F(cfg);
+    var V = ru_cfg_v(cfg); var C = ru_cfg_c(cfg); var T = ru_cfg_t(cfg); var F = ru_cfg_f(cfg);
     var w = _ggw_new();
     _ggw_add(w, "token_embd.weight", t_alloc(V * C), C, V, 2, 0);
     _ggw_add(w, "position_embd.weight", t_alloc(T * C), C, T, 2, 0);
@@ -212,7 +212,7 @@ fn _gg_pack_rc(cfg, qkv_rows): i64 {
     var r = gg_open(buf, load64(lp));
     if (r == 0) { return 0 - 9; }
     var cfg2 = alloc(64);
-    var rc = anuk_ggpt2_infer_cfg(r, cfg2, _cfg_T(cfg));
+    var rc = anuk_ggpt2_infer_cfg(r, cfg2, ru_cfg_t(cfg));
     if (rc != 0) { return rc; }
     return anuk_ggpt2_pack(r, cfg2, t_alloc(ru_params_count(cfg2)));
 }

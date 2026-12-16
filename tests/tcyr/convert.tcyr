@@ -211,9 +211,9 @@ fn test_full_context(): i64 {
     var pT = anuk_tula_import("/tmp/anuk_cv_st.tula", pk, 0, cT);
     assert(pS != 0 && pG != 0 && pT != 0, "T_run = 0 imports through all three doors");
     if (pS == 0 || pG == 0 || pT == 0) { return 0; }
-    assert_eq(_cfg_T(cS), _cv_T, "safetensors: T_run = 0 keeps the file's context");
-    assert_eq(_cfg_T(cG), _cv_T, "GGUF: T_run = 0 keeps the file's context");
-    assert_eq(_cfg_T(cT), _cv_T, "tula: T_run = 0 keeps the file's context");
+    assert_eq(ru_cfg_t(cS), _cv_T, "safetensors: T_run = 0 keeps the file's context");
+    assert_eq(ru_cfg_t(cG), _cv_T, "GGUF: T_run = 0 keeps the file's context");
+    assert_eq(ru_cfg_t(cT), _cv_T, "tula: T_run = 0 keeps the file's context");
     var np = ru_params_count(cS);
     assert_eq(_cv_same_params(pS, pG, np) + _cv_same_params(pS, pT, np), 0,
       "the three full-context imports are bit-identical, every position row included");

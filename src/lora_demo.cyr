@@ -121,10 +121,10 @@ fn anuk_frozen_features(cfg, params, tokens, T): i64 {
     # these are rupantara's leaf kernels, which take dims on trust: check once
     # (1.2.2; every caller passes an already-checked cfg)
     if (ru_cfg_check(cfg) != RU_OK()) { return 0; }
-    var C = _cfg_C(cfg);
-    var NL = _cfg_NL(cfg);
+    var C = ru_cfg_c(cfg);
+    var NL = ru_cfg_nl(cfg);
     var TC = T * C;
-    var TF = T * _cfg_F(cfg);
+    var TF = T * ru_cfg_f(cfg);
     var xb = t_alloc(TC);
     var a = t_alloc(TC);
     var attn_out = t_alloc(TC);
@@ -134,17 +134,17 @@ fn anuk_frozen_features(cfg, params, tokens, T): i64 {
     var gg = t_alloc(TF);
     var m1 = t_alloc(T); var r1 = t_alloc(T);
     var m2 = t_alloc(T); var r2 = t_alloc(T);
-    var arena = t_alloc(ru_attn_arena_size(T, C, _cfg_nh(cfg), _cfg_nkv(cfg)));
+    var arena = t_alloc(ru_attn_arena_size(T, C, ru_cfg_nh(cfg), ru_cfg_nkv(cfg)));
     var f = t_alloc(TC);
     var meanf = t_alloc(T); var rstdf = t_alloc(T);
-    ru_embed_fwd(tokens, _p_tokemb(params), _p_posemb(params, cfg), xb, T, C);
+    ru_embed_fwd(tokens, ru_p_tokemb(params), ru_p_posemb(params, cfg), xb, T, C);
     var L = 0;
     while (L < NL) {
-        var pblk = params + _ru_blk_base(cfg, L) * 8;
+        var pblk = params + ru_blk_base(cfg, L) * 8;
         ru_block_fwd(cfg, pblk, xb, xb, a, attn_out, bsc, mlp_out, fc, gg, m1, r1, m2, r2, arena);
         L = L + 1;
     }
-    ru_ln_fwd(xb, _p_lnfg(params, cfg), _p_lnfb(params, cfg), f, meanf, rstdf, T, C);
+    ru_ln_fwd(xb, ru_p_lnfg(params, cfg), ru_p_lnfb(params, cfg), f, meanf, rstdf, T, C);
     return f;
 }
 
@@ -155,9 +155,9 @@ fn anuk_gpt2_lora(path): i64 {
     var T = 8;
     var params = anuk_gpt2_import(path, 12, T, cfg);
     if (params == 0) { _anuk_eput("lora: import failed (open / infer / pack)\n"); return 1; }
-    var V = _cfg_V(cfg);
-    var C = _cfg_C(cfg);
-    var NL = _cfg_NL(cfg);
+    var V = ru_cfg_v(cfg);
+    var C = ru_cfg_c(cfg);
+    var NL = ru_cfg_nl(cfg);
     var np = ru_params_count(cfg);
     var ck0 = _lora_xor_checksum(params, np);
     _anuk_sput("lora: model V="); _anuk_puti(V);
@@ -172,7 +172,7 @@ fn anuk_gpt2_lora(path): i64 {
     # ---- frozen forward, ONCE: f = final-LN output; base logits = head(f) ----
     var f = anuk_frozen_features(cfg, params, tokens, T);
     var base_logits = t_alloc(T * V);
-    ru_head_fwd(f, _p_tokemb(params), base_logits, T, C, V);
+    ru_head_fwd(f, ru_p_tokemb(params), base_logits, T, C, V);
 
     # baseline: how many positions does the FROZEN model already predict?
     var match0 = anuk_argmax_matches(base_logits, targets, T, V);

@@ -1,9 +1,19 @@
 # anukulana — Current State
 
-> **Last refresh**: 2026-12-12 (1.6.2) | **Cadence**: every release.
+> **Last refresh**: 2026-12-15 (1.7.0) | **Cadence**: every release.
 > `CLAUDE.md` is preferences/process; this file is volatile state.
 
 ## Version
+
+**1.7.0 — 2026-12-15 (onto rupantara 0.7.1).**
+- **What changed:** `[deps.rupantara]` 0.6.1 → 0.7.1, and all 233 calls to rupantara's 29 underscore
+  layout helpers now use its public names (rupantara ADR 0006). The descriptor and the allocating
+  entries need no change (ADRs 0005 and 0007).
+- **Same results:** all 14 real-checkpoint commands on GPT-2 match 1.6.2 on rupantara 0.6.1 (the
+  HF-fidelity gate included). The tula files they write differ only in the signed
+  `anukulana.version` value: built at 10602, the 1.7.0 tree writes them byte-identical to 1.6.2's.
+  `make text-gate`: 4 of 4.
+- **Suite:** **691** on x86_64 and under qemu-aarch64, unchanged.
 
 **1.6.2 — 2026-12-12 (text in, text out).** `gpt2-text` continues a text prompt greedily
 with GPT-2's own tokenizer (akshara 1.3.2's GPT-2 profile, wired as `[deps.akshara]`), and
@@ -175,24 +185,25 @@ CHANGELOG.
 
 - **tula 1.6.1** (format v1 frozen) — anukulana **M1 DONE** (consumed); 1.2.2 uses
   its strict validator on every signed file it reads.
-- **rupantara 0.6.1** (1.5.1; 0.5.3 through 1.5.0) (forward + KV-cache
-  decode, validated entries) — consumed by the import path; **M2 DONE** on it. 1.2.2
+- **rupantara 0.7.1** (1.7.0; 0.6.1 from 1.5.1, 0.5.3 through 1.5.0) (forward + KV-cache
+  decode, validated entries) — consumed by the import path; **M2 DONE** on it. 1.7.0 calls only
+  its public layout names. 1.2.2
   decodes on its allocation-free `_s` entries, closing the cross-repo item its
   2026-11-09 audit filed. 1.5.1 imports at the full context (`T_run = 0`)
   and runs short windows on its variable-length `ru_model_fwd_n`, so nothing is
   repacked per run length.
 - **rosnet 1.4.1 / sigil 3.13.15** — consumed (tensors / Ed25519).
-- **akshara 1.3.1** — not wired. The oracle uses integer token patterns. akshara
-  learns its own byte-level BPE from a corpus and cannot yet load a pretrained
-  vocabulary, which GPT-2 text in, text out needs (roadmap 1.x.x).
+- **akshara 1.3.2** — wired since 1.6.2 (its GPT-2 profile, `dist/akshara-gpt2.cyr`) for
+  `gpt2-text`. The oracle still uses integer token patterns.
 
 ## Next
 
-1.6.x is complete. The numbered lines left both wait on rupantara: **1.7.x**, onto rupantara 0.7 → 1.0,
-and **1.8.x**, the llama architecture, after rupantara's 1.0. Until then the unblocked work is
-anukulana's own in 1.x.x: the bit-identical `lora_adam` hoist and duplicate-name detection in
-safetensors headers. Also there: packed 4-bit `convert` (gated on tula 1.8) and text in, text out
-(gated on akshara). The requests to other repos are filed as open issues in their
-`docs/development/issues/` (2026-11-09): sigil (SHA-512 speed), rupantara (the softmax `exp` cost; the
-29 layout helpers), akshara (a pretrained GPT-2 vocabulary) and tula (the INT8 scale sidecar and the
-int4 ADR). See [`roadmap.md`](roadmap.md).
+1.7.0 moved onto rupantara 0.7.1. Left in **1.7.x**: be rupantara's 1.0 consumer gate on its
+`1.0.0-rc.N` tags (its 0.8.x). **1.8.x**, the llama architecture, is unblocked: rupantara 0.7.0 runs
+the llama-class block from its extended descriptor. anukulana's own 1.x.x work is unblocked too: the
+bit-identical `lora_adam` hoist and duplicate-name detection in safetensors headers. Packed 4-bit
+`convert` needs tula's int4, which shipped in tula 1.8.0 (2026-11-12); anukulana still declares tula
+1.6.1. Requests filed with other repos on 2026-11-09: rupantara's two (the softmax `exp` cost, the 29
+layout helpers), akshara's (a pretrained GPT-2 vocabulary) and sigil's (SHA-512 speed, sigil 3.14.0)
+are resolved; tula's (the INT8 scale sidecar, input to the int4 ADR) is still marked open. See
+[`roadmap.md`](roadmap.md).

@@ -49,7 +49,7 @@ fn usage(fd): i64 {
 # full context and the check runs the first T_run positions (1.5.1: rupantara 0.6's
 # variable-length forward; through 1.5.0 the import repacked for T_run).
 fn _anuk_run_check(label, cfg, params, T_run): i64 {
-    var V = _cfg_V(cfg);
+    var V = ru_cfg_v(cfg);
     # weight sanity: are the widened params finite? (localizes NaN: weights vs forward)
     var np = ru_params_count(cfg);
     var nanp = 0;
@@ -57,11 +57,11 @@ fn _anuk_run_check(label, cfg, params, T_run): i64 {
     while (j < np) { var xx = load64(params + j * 8); if (f64_eq(xx, xx) == 0) { nanp = nanp + 1; } j = j + 1; }
     _anuk_sput("params with NaN: "); _anuk_puti(nanp); _anuk_sput(" / "); _anuk_puti(np); _anuk_sput("\n");
     _anuk_sput("imported GPT-2 ("); _anuk_sput(label); _anuk_sput("): V="); _anuk_puti(V);
-    _anuk_sput(" C="); _anuk_puti(_cfg_C(cfg));
-    _anuk_sput(" NL="); _anuk_puti(_cfg_NL(cfg));
-    _anuk_sput(" heads="); _anuk_puti(_cfg_nh(cfg));
+    _anuk_sput(" C="); _anuk_puti(ru_cfg_c(cfg));
+    _anuk_sput(" NL="); _anuk_puti(ru_cfg_nl(cfg));
+    _anuk_sput(" heads="); _anuk_puti(ru_cfg_nh(cfg));
     _anuk_sput(" T_run="); _anuk_puti(T_run);
-    _anuk_sput(" (context "); _anuk_puti(_cfg_T(cfg)); _anuk_sput(")\n");
+    _anuk_sput(" (context "); _anuk_puti(ru_cfg_t(cfg)); _anuk_sput(")\n");
     var tokens = _anuk_demo_tokens(T_run, V);
     var Lb = alloc(T_run * V * 8);
     var diffs = anuk_decode_check_n(cfg, params, tokens, T_run, Lb);
@@ -138,7 +138,7 @@ fn _gpt2_cross(st_path, gg_path): i64 {
     while (i < np) { if (load64(pA + i * 8) != load64(pB + i * 8)) { pdiffs = pdiffs + 1; } i = i + 1; }
     _anuk_sput("packed params: "); _anuk_puti(np);
     _anuk_sput(" total, diffs="); _anuk_puti(pdiffs); _anuk_sput("\n");
-    var V = _cfg_V(cfgA);
+    var V = ru_cfg_v(cfgA);
     var tokens = _anuk_demo_tokens(T_run, V);
     var LA = alloc(T_run * V * 8);
     var LB = alloc(T_run * V * 8);
@@ -236,7 +236,7 @@ fn _anuk_qgguf(ref_path, q_path, fix_path): i64 {
     _anuk_sput(", relative RMS "); fmt_float(load64(wd + 8), 6);
     _anuk_sput(", NaN "); _anuk_puti(load64(wd + 16)); _anuk_sput("\n");
     var T_run = 8;
-    var V = _cfg_V(cfgQ);
+    var V = ru_cfg_v(cfgQ);
     var tokens = _anuk_demo_tokens(T_run, V);
     var LQ = alloc(T_run * V * 8);
     var diffs = anuk_decode_check_n(cfgQ, pQ, tokens, T_run, LQ);
@@ -500,8 +500,8 @@ fn _anuk_text_run(model, prompt, n_new, vdir, show_ids): i64 {
         params = anuk_gpt2_import(model, 12, 0, cfg);
     }
     if (params == 0) { _anuk_eput("gpt2-text: import failed (open / infer / pack)\n"); return 1; }
-    if (_cfg_V(cfg) != gpt2_tok_vocab()) {
-        _anuk_eput("gpt2-text: the model's vocabulary is "); _anuk_eput_int(_cfg_V(cfg));
+    if (ru_cfg_v(cfg) != gpt2_tok_vocab()) {
+        _anuk_eput("gpt2-text: the model's vocabulary is "); _anuk_eput_int(ru_cfg_v(cfg));
         _anuk_eput(" tokens, the tokenizer's "); _anuk_eput_int(gpt2_tok_vocab()); _anuk_eput("\n");
         return 1;
     }
@@ -510,9 +510,9 @@ fn _anuk_text_run(model, prompt, n_new, vdir, show_ids): i64 {
     var ids = alloc(8 * plen + 8);
     var np = anuk_text_encode(prompt, plen, ids);
     if (np < 1) { _anuk_eput("gpt2-text: the prompt does not encode\n"); return 1; }
-    if (np > _cfg_T(cfg)) {
+    if (np > ru_cfg_t(cfg)) {
         _anuk_eput("gpt2-text: the prompt is "); _anuk_eput_int(np); _anuk_eput(" tokens; the context is ");
-        _anuk_eput_int(_cfg_T(cfg)); _anuk_eput("\n");
+        _anuk_eput_int(ru_cfg_t(cfg)); _anuk_eput("\n");
         return 1;
     }
     var eot = gpt2_tok_id("<|endoftext|>", 13);

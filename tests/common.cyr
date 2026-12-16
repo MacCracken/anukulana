@@ -228,10 +228,10 @@ fn _ggw_finish(w, cfg, alignment, kvmode, out_len): i64 {
     _ggw_u32(buf, offp, 11); _ggw_u32(buf, offp, 22); _ggw_u32(buf, offp, 33);
     _ggw_kv_str(buf, offp, "test.skip_str", "ignored");
     if (kvmode == 1) {
-        _ggw_kv_u32(buf, offp, "gpt2.embedding_length", _cfg_C(cfg));
-        _ggw_kv_u32(buf, offp, "gpt2.block_count", _cfg_NL(cfg));
-        _ggw_kv_u32(buf, offp, "gpt2.attention.head_count", _cfg_nh(cfg));
-        _ggw_kv_u32(buf, offp, "gpt2.feed_forward_length", _cfg_F(cfg));
+        _ggw_kv_u32(buf, offp, "gpt2.embedding_length", ru_cfg_c(cfg));
+        _ggw_kv_u32(buf, offp, "gpt2.block_count", ru_cfg_nl(cfg));
+        _ggw_kv_u32(buf, offp, "gpt2.attention.head_count", ru_cfg_nh(cfg));
+        _ggw_kv_u32(buf, offp, "gpt2.feed_forward_length", ru_cfg_f(cfg));
     }
     # tensor infos (data offsets assigned sequentially, each alignment-aligned)
     var doff = 0;
@@ -395,21 +395,21 @@ fn _nm(L, suffix): i64 { return _gpt2_name(alloc(64), L, suffix); }
 # EXPORT rupantara packed params P -> GPT-2 safetensors blob (NL layers).
 fn _export_gpt2(cfg, P, out_len): i64 { return _export_gpt2_dt(cfg, P, out_len, 0); }
 fn _export_gpt2_dt(cfg, P, out_len, f32): i64 {
-    var V = _cfg_V(cfg); var C = _cfg_C(cfg); var T = _cfg_T(cfg);
-    var NL = _cfg_NL(cfg); var F = _cfg_F(cfg);
+    var V = ru_cfg_v(cfg); var C = ru_cfg_c(cfg); var T = ru_cfg_t(cfg);
+    var NL = ru_cfg_nl(cfg); var F = ru_cfg_f(cfg);
     var w = _stw_new();
-    _stw_add(w, "wte.weight", _p_tokemb(P), _shp2(V, C), 2);
-    _stw_add(w, "wpe.weight", _p_posemb(P, cfg), _shp2(T, C), 2);
+    _stw_add(w, "wte.weight", ru_p_tokemb(P), _shp2(V, C), 2);
+    _stw_add(w, "wpe.weight", ru_p_posemb(P, cfg), _shp2(T, C), 2);
     var L = 0;
     while (L < NL) {
-        var pblk = P + _ru_blk_base(cfg, L) * 8;
-        _stw_add(w, _nm(L, "ln_1.weight"), pblk + _ru_o_ln1g(cfg) * 8, _shp1(C), 1);
-        _stw_add(w, _nm(L, "ln_1.bias"), pblk + _ru_o_ln1b(cfg) * 8, _shp1(C), 1);
+        var pblk = P + ru_blk_base(cfg, L) * 8;
+        _stw_add(w, _nm(L, "ln_1.weight"), pblk + ru_o_ln1g(cfg) * 8, _shp1(C), 1);
+        _stw_add(w, _nm(L, "ln_1.bias"), pblk + ru_o_ln1b(cfg) * 8, _shp1(C), 1);
         # FUSE Wq/Wk/Wv [C,C] -> c_attn.weight [C,3C]
         var catw = alloc(C * 3 * C * 8);
-        var Wq = pblk + _ru_o_Wq(cfg) * 8;
-        var Wk = pblk + _ru_o_Wk(cfg) * 8;
-        var Wv = pblk + _ru_o_Wv(cfg) * 8;
+        var Wq = pblk + ru_o_wq(cfg) * 8;
+        var Wk = pblk + ru_o_wk(cfg) * 8;
+        var Wv = pblk + ru_o_wv(cfg) * 8;
         var i = 0;
         while (i < C) {
             var o = 0;
@@ -424,7 +424,7 @@ fn _export_gpt2_dt(cfg, P, out_len, f32): i64 {
         _stw_add(w, _nm(L, "attn.c_attn.weight"), catw, _shp2(C, 3 * C), 2);
         # FUSE bq/bk/bv [C] -> c_attn.bias [3C]
         var catb = alloc(3 * C * 8);
-        var bq = _bq(cfg, pblk); var bk = _bk(cfg, pblk); var bv = _bv(cfg, pblk);
+        var bq = ru_p_bq(cfg, pblk); var bk = ru_p_bk(cfg, pblk); var bv = ru_p_bv(cfg, pblk);
         var c = 0;
         while (c < C) {
             store64(catb + c * 8, load64(bq + c * 8));
@@ -433,18 +433,18 @@ fn _export_gpt2_dt(cfg, P, out_len, f32): i64 {
             c = c + 1;
         }
         _stw_add(w, _nm(L, "attn.c_attn.bias"), catb, _shp1(3 * C), 1);
-        _stw_add(w, _nm(L, "attn.c_proj.weight"), pblk + _ru_o_Wo(cfg) * 8, _shp2(C, C), 2);
-        _stw_add(w, _nm(L, "attn.c_proj.bias"), _bo(cfg, pblk), _shp1(C), 1);
-        _stw_add(w, _nm(L, "ln_2.weight"), pblk + _ru_o_ln2g(cfg) * 8, _shp1(C), 1);
-        _stw_add(w, _nm(L, "ln_2.bias"), pblk + _ru_o_ln2b(cfg) * 8, _shp1(C), 1);
-        _stw_add(w, _nm(L, "mlp.c_fc.weight"), pblk + _ru_o_Wfc(cfg) * 8, _shp2(C, F), 2);
-        _stw_add(w, _nm(L, "mlp.c_fc.bias"), pblk + _ru_o_bfc(cfg) * 8, _shp1(F), 1);
-        _stw_add(w, _nm(L, "mlp.c_proj.weight"), pblk + _ru_o_Wproj(cfg) * 8, _shp2(F, C), 2);
-        _stw_add(w, _nm(L, "mlp.c_proj.bias"), pblk + _ru_o_bproj(cfg) * 8, _shp1(C), 1);
+        _stw_add(w, _nm(L, "attn.c_proj.weight"), pblk + ru_o_wo(cfg) * 8, _shp2(C, C), 2);
+        _stw_add(w, _nm(L, "attn.c_proj.bias"), ru_p_bo(cfg, pblk), _shp1(C), 1);
+        _stw_add(w, _nm(L, "ln_2.weight"), pblk + ru_o_ln2g(cfg) * 8, _shp1(C), 1);
+        _stw_add(w, _nm(L, "ln_2.bias"), pblk + ru_o_ln2b(cfg) * 8, _shp1(C), 1);
+        _stw_add(w, _nm(L, "mlp.c_fc.weight"), pblk + ru_o_wfc(cfg) * 8, _shp2(C, F), 2);
+        _stw_add(w, _nm(L, "mlp.c_fc.bias"), pblk + ru_o_bfc(cfg) * 8, _shp1(F), 1);
+        _stw_add(w, _nm(L, "mlp.c_proj.weight"), pblk + ru_o_wproj(cfg) * 8, _shp2(F, C), 2);
+        _stw_add(w, _nm(L, "mlp.c_proj.bias"), pblk + ru_o_bproj(cfg) * 8, _shp1(C), 1);
         L = L + 1;
     }
-    _stw_add(w, "ln_f.weight", _p_lnfg(P, cfg), _shp1(C), 1);
-    _stw_add(w, "ln_f.bias", _p_lnfb(P, cfg), _shp1(C), 1);
+    _stw_add(w, "ln_f.weight", ru_p_lnfg(P, cfg), _shp1(C), 1);
+    _stw_add(w, "ln_f.bias", ru_p_lnfb(P, cfg), _shp1(C), 1);
     return _stw_finish_dt(w, out_len, f32);
 }
 
@@ -471,42 +471,42 @@ fn _export_gguf(cfg, P, out_len): i64 { return _export_gguf_q(cfg, P, out_len, 0
 # F32, as llama.cpp's converter keeps them. A block type needs C and F to be
 # multiples of 32 and every weight in _ggw_qblock's range.
 fn _export_gguf_q(cfg, P, out_len, qt): i64 {
-    var V = _cfg_V(cfg); var C = _cfg_C(cfg); var T = _cfg_T(cfg);
-    var NL = _cfg_NL(cfg); var F = _cfg_F(cfg);
+    var V = ru_cfg_v(cfg); var C = ru_cfg_c(cfg); var T = ru_cfg_t(cfg);
+    var NL = ru_cfg_nl(cfg); var F = ru_cfg_f(cfg);
     var w = _ggw_new();
-    _ggw_add(w, "token_embd.weight", _p_tokemb(P), C, V, 2, qt);     # ne=[C,V]
-    _ggw_add(w, "position_embd.weight", _p_posemb(P, cfg), C, T, 2, 0);
+    _ggw_add(w, "token_embd.weight", ru_p_tokemb(P), C, V, 2, qt);     # ne=[C,V]
+    _ggw_add(w, "position_embd.weight", ru_p_posemb(P, cfg), C, T, 2, 0);
     var L = 0;
     while (L < NL) {
-        var pblk = P + _ru_blk_base(cfg, L) * 8;
-        _ggw_add(w, _gnm(L, "attn_norm.weight"), pblk + _ru_o_ln1g(cfg) * 8, C, 0, 1, 0);
-        _ggw_add(w, _gnm(L, "attn_norm.bias"), pblk + _ru_o_ln1b(cfg) * 8, C, 0, 1, 0);
+        var pblk = P + ru_blk_base(cfg, L) * 8;
+        _ggw_add(w, _gnm(L, "attn_norm.weight"), pblk + ru_o_ln1g(cfg) * 8, C, 0, 1, 0);
+        _ggw_add(w, _gnm(L, "attn_norm.bias"), pblk + ru_o_ln1b(cfg) * 8, C, 0, 1, 0);
         # fused qkv in ggml orientation: [3C, C] row-major, q rows then k then v
-        var tq = _t2d(pblk + _ru_o_Wq(cfg) * 8, C, C);
-        var tk = _t2d(pblk + _ru_o_Wk(cfg) * 8, C, C);
-        var tv = _t2d(pblk + _ru_o_Wv(cfg) * 8, C, C);
+        var tq = _t2d(pblk + ru_o_wq(cfg) * 8, C, C);
+        var tk = _t2d(pblk + ru_o_wk(cfg) * 8, C, C);
+        var tv = _t2d(pblk + ru_o_wv(cfg) * 8, C, C);
         var cat = alloc(3 * C * C * 8);
         t_copy(cat, tq, C * C);
         t_copy(cat + C * C * 8, tk, C * C);
         t_copy(cat + 2 * C * C * 8, tv, C * C);
         _ggw_add(w, _gnm(L, "attn_qkv.weight"), cat, C, 3 * C, 2, qt); # ne=[C,3C]
         var catb = alloc(3 * C * 8);
-        t_copy(catb, _bq(cfg, pblk), C);
-        t_copy(catb + C * 8, _bk(cfg, pblk), C);
-        t_copy(catb + 2 * C * 8, _bv(cfg, pblk), C);
+        t_copy(catb, ru_p_bq(cfg, pblk), C);
+        t_copy(catb + C * 8, ru_p_bk(cfg, pblk), C);
+        t_copy(catb + 2 * C * 8, ru_p_bv(cfg, pblk), C);
         _ggw_add(w, _gnm(L, "attn_qkv.bias"), catb, 3 * C, 0, 1, 0);
-        _ggw_add(w, _gnm(L, "attn_output.weight"), _t2d(pblk + _ru_o_Wo(cfg) * 8, C, C), C, C, 2, qt);
-        _ggw_add(w, _gnm(L, "attn_output.bias"), _bo(cfg, pblk), C, 0, 1, 0);
-        _ggw_add(w, _gnm(L, "ffn_norm.weight"), pblk + _ru_o_ln2g(cfg) * 8, C, 0, 1, 0);
-        _ggw_add(w, _gnm(L, "ffn_norm.bias"), pblk + _ru_o_ln2b(cfg) * 8, C, 0, 1, 0);
-        _ggw_add(w, _gnm(L, "ffn_up.weight"), _t2d(pblk + _ru_o_Wfc(cfg) * 8, C, F), C, F, 2, qt);
-        _ggw_add(w, _gnm(L, "ffn_up.bias"), pblk + _ru_o_bfc(cfg) * 8, F, 0, 1, 0);
-        _ggw_add(w, _gnm(L, "ffn_down.weight"), _t2d(pblk + _ru_o_Wproj(cfg) * 8, F, C), F, C, 2, qt);
-        _ggw_add(w, _gnm(L, "ffn_down.bias"), pblk + _ru_o_bproj(cfg) * 8, C, 0, 1, 0);
+        _ggw_add(w, _gnm(L, "attn_output.weight"), _t2d(pblk + ru_o_wo(cfg) * 8, C, C), C, C, 2, qt);
+        _ggw_add(w, _gnm(L, "attn_output.bias"), ru_p_bo(cfg, pblk), C, 0, 1, 0);
+        _ggw_add(w, _gnm(L, "ffn_norm.weight"), pblk + ru_o_ln2g(cfg) * 8, C, 0, 1, 0);
+        _ggw_add(w, _gnm(L, "ffn_norm.bias"), pblk + ru_o_ln2b(cfg) * 8, C, 0, 1, 0);
+        _ggw_add(w, _gnm(L, "ffn_up.weight"), _t2d(pblk + ru_o_wfc(cfg) * 8, C, F), C, F, 2, qt);
+        _ggw_add(w, _gnm(L, "ffn_up.bias"), pblk + ru_o_bfc(cfg) * 8, F, 0, 1, 0);
+        _ggw_add(w, _gnm(L, "ffn_down.weight"), _t2d(pblk + ru_o_wproj(cfg) * 8, F, C), F, C, 2, qt);
+        _ggw_add(w, _gnm(L, "ffn_down.bias"), pblk + ru_o_bproj(cfg) * 8, C, 0, 1, 0);
         L = L + 1;
     }
-    _ggw_add(w, "output_norm.weight", _p_lnfg(P, cfg), C, 0, 1, 0);
-    _ggw_add(w, "output_norm.bias", _p_lnfb(P, cfg), C, 0, 1, 0);
+    _ggw_add(w, "output_norm.weight", ru_p_lnfg(P, cfg), C, 0, 1, 0);
+    _ggw_add(w, "output_norm.bias", ru_p_lnfb(P, cfg), C, 0, 1, 0);
     return _ggw_finish(w, cfg, 32, 1, out_len);
 }
 

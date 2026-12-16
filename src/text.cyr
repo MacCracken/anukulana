@@ -128,8 +128,8 @@ fn _anuk_emit_token(id): i64 {
 # decode's RU_ERR_* code (RU_ERR_TOKEN: an id outside the model's vocabulary).
 fn anuk_greedy(cfg, params, ids, n_prompt, n_new, eot, out, emit): i64 {
     if (cfg == 0) { return RU_ERR_CFG(); }
-    var T = _cfg_T(cfg);
-    var V = _cfg_V(cfg);
+    var T = ru_cfg_t(cfg);
+    var V = ru_cfg_v(cfg);
     if ((n_prompt < 1) || (n_prompt > T) || (n_new < 0)) { return RU_ERR_ARG(); }
     var ndc = ru_decode_scratch_count(cfg);
     var nkv = ru_decode_kv_count(cfg);

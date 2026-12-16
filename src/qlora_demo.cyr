@@ -30,8 +30,8 @@ fn anuk_gpt2_qlora(path): i64 {
     var T = 8;
     var params = anuk_gpt2_import(path, 12, T, cfg);
     if (params == 0) { _anuk_eput("qlora: import failed (open / infer / pack)\n"); return 1; }
-    var V = _cfg_V(cfg);
-    var C = _cfg_C(cfg);
+    var V = ru_cfg_v(cfg);
+    var C = ru_cfg_c(cfg);
     var np = ru_params_count(cfg);
     _anuk_sput("qlora: model V="); _anuk_puti(V);
     _anuk_sput(" C="); _anuk_puti(C);
@@ -82,8 +82,8 @@ fn anuk_gpt2_qlora(path): i64 {
     var qf = anuk_frozen_features(cfg, params_q, tokens, T);
     var lg = t_alloc(T * V);
     var lgq = t_alloc(T * V);
-    ru_head_fwd(f64f, _p_tokemb(params), lg, T, C, V);
-    ru_head_fwd(qf, _p_tokemb(params_q), lgq, T, C, V);
+    ru_head_fwd(f64f, ru_p_tokemb(params), lg, T, C, V);
+    ru_head_fwd(qf, ru_p_tokemb(params_q), lgq, T, C, V);
     var lmax = f64_from(0);
     var lnan = 0;
     i = 0;
