@@ -36,6 +36,7 @@ fn usage(fd): i64 {
     _u(fd, "  llama <model.safetensors>             llama-architecture import + run (batch==decode)\n");
     _u(fd, "  llama-gguf <model.gguf>               llama import via GGUF + run (batch==decode)\n");
     _u(fd, "  llama-cross <model.safetensors> <model.gguf>  llama cross-format bit-identity gate\n");
+    _u(fd, "  llama-load <model.tula> [--pk <key>]  run a converted llama file (batch==decode gate)\n");
     _u(fd, "  llama-lora <model.{safetensors,gguf}> LoRA head-adapter fine-tune over a frozen llama\n");
     _u(fd, "  llama-qlora <model.{safetensors,gguf}> QLoRA: adapter over the NF4-quantized llama base\n");
     _u(fd, "  llama-qgguf <reference> <quantized.gguf> [--fixture <fixture.bin>]\n");
@@ -385,6 +386,16 @@ fn _anuk_convert(src, out, sk_path): i64 {
     var hn = file_read_all(src, head, 16);
     if (hn <= 0) { _anuk_eput("convert: cannot read "); _anuk_eput(src); _anuk_eput("\n"); return 1; }
     var gguf = streq(_nfs_sniff(head, hn), "gguf");
+    # 1.8.x: a llama source (a GGUF of architecture "llama", or safetensors whose config.json
+    # says model_type "llama") takes the llama converter; every other source is GPT-2's
+    var isll = 0;
+    if (gguf == 1) {
+        var lr = gg_open_mmap(src);
+        if (lr != 0) { isll = anuk_gg_is_llama(lr); cyr_munmap(load64(lr), load64(lr + 8)); }
+    } else {
+        isll = anuk_hf_is_llama(_cv_hf_config(src));
+    }
+    if (isll == 1) { return _anuk_convert_llama(src, out, load64(skc), load64(pkc), gguf); }
     var nh = 0;
     var rc = 0;
     var dq = 0;                                     # the source's block types (1.6.0)
@@ -453,6 +464,89 @@ fn _anuk_convert(src, out, sk_path): i64 {
     }
     _anuk_sput("RESULT: convert mismatch — investigate\n");
     return 1;
+}
+
+# `convert` for a llama source (1.8.x): the llama converter (src/llama_tula.cyr), then the
+# self-check: the file reloads onto exactly the direct import, every one of the descriptor's
+# 24 slots and every param, at the full context. Returns 0 | 1.
+fn _anuk_convert_llama(src, out, sk, pk, gguf): i64 {
+    var dq = 0;
+    var rc = 0;
+    if (gguf == 1) {
+        var gr = gg_open_mmap(src);
+        if (gr != 0) {
+            var gi = 0;
+            while (gi < gg_count(gr)) {
+                var gt = gg_entry_gtype(gg_entry(gr, gi));
+                if (gg_type_is_quant(gt) == 1) { dq = dq | (1 << gt); }
+                gi = gi + 1;
+            }
+            cyr_munmap(load64(gr), load64(gr + 8));
+        }
+        _anuk_sput("source: GGUF, llama");
+        var pq = dq & (1 << GG_T_Q8_0());
+        var fq = dq & ~(1 << GG_T_Q8_0());
+        if (pq != 0) {
+            _anuk_sput(", "); _anuk_sput(_cv_quant_list(pq)); _anuk_sput(" kept packed (INT8 + F16 block scales)");
+        }
+        if (fq != 0) {
+            _anuk_sput(", block types "); _anuk_sput(_cv_quant_list(fq)); _anuk_sput(" dequantized exactly to F32");
+        }
+        _anuk_sput("\n");
+        rc = anuk_convert_llama_gg(src, out, sk);
+    } else {
+        _anuk_sput("source: safetensors, llama (config.json beside it)\n");
+        rc = anuk_convert_llama_st(src, out, sk);
+    }
+    if (rc != 0) { _anuk_eput("convert: failed (a tensor missing or misshapen, or the write failed)\n"); return 1; }
+    _anuk_sput("converted: "); _anuk_sput(out); _anuk_sput("\n");
+    var cfgA = alloc(anuk_llama_cfg_bytes());
+    var pA = anuk_llama_import_any(src, 0, cfgA);
+    var cfgB = alloc(anuk_llama_cfg_bytes());
+    var pB = anuk_llama_tula_import(out, pk, 0, cfgB);
+    if (pA == 0 || pB == 0) { _anuk_eput("convert: self-check import failed\n"); return 1; }
+    var k = 0;
+    while (k < ru_cfg_slots()) {
+        if (load64(cfgA + k * 8) != load64(cfgB + k * 8)) {
+            _anuk_eput("convert: config mismatch at slot "); _anuk_eput_int(k); _anuk_eput("\n");
+            return 1;
+        }
+        k = k + 1;
+    }
+    var np = ru_params_count(cfgA);
+    var diffs = 0;
+    var i = 0;
+    while (i < np) { if (load64(pA + i * 8) != load64(pB + i * 8)) { diffs = diffs + 1; } i = i + 1; }
+    _anuk_sput("reloaded vs direct import: params "); _anuk_puti(np);
+    _anuk_sput(", diffs="); _anuk_puti(diffs); _anuk_sput("\n");
+    if (diffs != 0) { _anuk_sput("RESULT: convert mismatch — investigate\n"); return 1; }
+    if (dq != 0) { _anuk_sput("RESULT: converted (block types packed or as their exact F32 values), signed; "); }
+    else { _anuk_sput("RESULT: converted at source precision, signed; "); }
+    _anuk_sput("reload BIT-IDENTICAL to the direct import\n");
+    return 0;
+}
+
+# `llama-load <model.tula> [--pk <key file>]` (1.8.x): import a converted llama file
+# (signature verified) and run the batch-vs-decode check.
+fn _anuk_llama_load_run(path, pk_path): i64 {
+    var pk = 0;
+    if (pk_path != 0) {
+        pk = anuk_pk_load(pk_path);
+        if (pk == 0) {
+            _anuk_eput("llama-load: --pk: not a 32-byte public key or a consistent 64-byte seed||pk\n");
+            return 1;
+        }
+    } else {
+        var dsk = alloc(64);
+        pk = alloc(32);
+        anuk_demo_keypair(dsk, pk);
+        _anuk_sput("verifying with the demo key (pass --pk for an operator key)\n");
+    }
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    var params = anuk_llama_tula_import(path, pk, 0, cfg);   # full context
+    if (params == 0) { _anuk_eput("llama-load: import failed\n"); return 1; }
+    anuk_llama_describe(cfg);
+    return _anuk_run_check_m("llama", "converted tula", cfg, params, 8);
 }
 
 # `gpt2-load <model.tula> [--pk <key file>]` (1.5.0): import a converted file
@@ -730,6 +824,19 @@ fn main(): i64 {
             csk = argv(5);
         }
         return _anuk_convert(argv(2), argv(3), csk);
+    }
+    if (streq(cmd, "llama-load") == 1) {
+        if (_need(3, "anukulana: llama-load needs a <model.tula> [--pk <key file>]\n") == 0) { return 1; }
+        var llpk = 0;
+        if (argc() >= 4) {
+            if (streq(argv(3), "--pk") == 0 || argc() > 5) {
+                _anuk_eput("anukulana: llama-load: unknown option (only --pk <key file>)\n");
+                return 2;
+            }
+            if (_need(5, "anukulana: --pk needs a <key file>\n") == 0) { return 1; }
+            llpk = argv(4);
+        }
+        return _anuk_llama_load_run(argv(2), llpk);
     }
     if (streq(cmd, "gpt2-load") == 1) {
         if (_need(3, "anukulana: gpt2-load needs a <model.tula> [--pk <key file>]\n") == 0) { return 1; }

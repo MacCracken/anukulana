@@ -71,3 +71,4 @@ include "src/gpt2_gguf.cyr"     # post-1.0: GPT-2-from-GGUF mapping (blk.N.*, tr
 include "src/convert.cyr"       # 1.5.0: convert at source precision + load from the tula copy
 include "src/text.cyr"          # text in, text out: GPT-2's tokenizer (akshara) + greedy decode
 include "src/llama.cyr"         # 1.8.x: llama-architecture import (HF safetensors door; rupantara 0.7 extended cfg)
+include "src/llama_tula.cyr"    # 1.8.x: convert for llama + llama-load (layout "hf-llama", cfg + cfg.ext)

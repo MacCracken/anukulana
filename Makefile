@@ -10,6 +10,7 @@
 #                    needs ~/models/smollm2-135m with its config.json)
 #   make tinyllama-fidelity — the same on TinyLlama-1.1B (~/models/tinyllama-1.1b; ~13 GB RAM)
 #   make llama-adapt / tinyllama-adapt — llama-lora + llama-qlora (TinyLlama's QLoRA ~19 GB RAM)
+#   make llama-persist — convert SmolLM2 (both doors, Q8_0 packed) to tula + llama-load each
 #   make llama-qgguf — quantized llama GGUF == ggml's dequantization, + drift (needs the files
 #                    tests/oracle/gen_llama_quants.sh --oracle writes; LLAMA_QWORK = its work dir)
 #   make llama-cross / tinyllama-cross — the GGUF door + both doors bit-identical (needs
@@ -88,6 +89,19 @@ llama-qgguf: build
 llama-adapt: build
 	./build/anukulana llama-lora $(LLAMA_MODEL)
 	./build/anukulana llama-qlora $(LLAMA_MODEL)
+
+# Persistence (1.8.x): convert SmolLM2 from both doors (and its Q8_0 GGUF, kept packed, when
+# present) into signed tula files under build/ (overwritten each run); each convert requires
+# its reload bit-identical to the direct import, and llama-load runs each file.
+LLAMA_Q8 ?= $(dir $(LLAMA_MODEL))model-q8_0.gguf
+.PHONY: llama-persist
+llama-persist: build
+	./build/anukulana convert $(LLAMA_MODEL) build/llama-st.tula
+	./build/anukulana llama-load build/llama-st.tula
+	./build/anukulana convert $(LLAMA_GGUF) build/llama-gg.tula
+	./build/anukulana llama-load build/llama-gg.tula
+	@if [ -f $(LLAMA_Q8) ]; then ./build/anukulana convert $(LLAMA_Q8) build/llama-q8.tula && \
+	  ./build/anukulana llama-load build/llama-q8.tula; fi
 
 # The same three on TinyLlama-1.1B (1.8.x): the untied head at scale, 22 layers, GQA 32/4.
 # Needs ~/models/tinyllama-1.1b (4.4 GB) and about 10 GB of free memory (f64 params, 8.8 GB).

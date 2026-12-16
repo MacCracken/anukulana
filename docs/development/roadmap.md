@@ -5,7 +5,7 @@
 > **reference binary**: it consumes tula (format), rupantara (forward), rosnet (tensors) and
 > sigil (Ed25519), and does not reinvent them.
 >
-> **Where it stands (1.8.0, 2026-12-15).** The whole charter is built and gated on the real GPT-2
+> **Where it stands (1.8.1, 2026-12-15).** The whole charter is built and gated on the real GPT-2
 > checkpoint: import (safetensors and GGUF, bit-identical across both), run, match HF
 > (`gpt2-oracle`), adapt (LoRA, QLoRA/NF4) and persist (signed tula files). All seven commands were
 > re-proven at the current pin in 1.3.0, and 1.4.0 shipped the tula 1.2–1.6 surface (checked adds,
@@ -19,10 +19,10 @@
 > gates. 1.6.2 added text in, text out: `gpt2-text` on akshara 1.3.2's GPT-2 tokenizer, matching
 > HF transformers' greedy continuations id for id. 1.7.0 moved onto rupantara 0.7.1 and its public
 > layout names, with every real-checkpoint output unchanged. 1.8.0 imports the llama architecture
-> through both doors, proven on SmolLM2-135M and TinyLlama-1.1B (see 1.8.x below). The API froze
-> at 1.0.0.
+> through both doors, proven on SmolLM2-135M and TinyLlama-1.1B, and 1.8.1 adds quantized llama
+> GGUF, LoRA/QLoRA over llama and persistence (see 1.8.x below). The API froze at 1.0.0.
 >
-> **What is next (after 1.8.0).** The cyrius pin is 6.7.18 and the dependency tags are sigil 3.13.15,
+> **What is next (after 1.8.1).** The cyrius pin is 6.7.18 and the dependency tags are sigil 3.13.15,
 > tula 1.6.1, rosnet 1.4.1, rupantara **0.7.1** (since 1.7.0) and akshara 1.3.2. rupantara 0.7.x
 > shipped on 2026-12-15, and it moved the llama-class block ahead of its 1.0, so neither numbered
 > line waits on rupantara any more:
@@ -30,8 +30,9 @@
 > 1. **1.7.x, onto rupantara 0.7 → 1.0.** The move onto 0.7.1 and its public layout names shipped
 >    in 1.7.0. What is left is to be rupantara's 1.0 consumer gate when it tags `1.0.0-rc.N` (its
 >    0.8.x).
-> 2. **1.8.x, the llama architecture.** Both doors shipped in 1.8.0 (bites 1.8.a to 1.8.d). Next is
->    bite 1.8.e, quantized llama GGUF with the drift report, then LoRA/QLoRA, persistence and text.
+> 2. **1.8.x, the llama architecture.** Both doors shipped in 1.8.0 (bites 1.8.a to 1.8.d), and
+>    quantized GGUF, LoRA/QLoRA and persistence in 1.8.1 (1.8.e to 1.8.g). Next is bite 1.8.h,
+>    text through SmolLM2's tokenizer.
 >
 > anukulana's own 1.x.x work is unblocked too: the bit-identical `lora_adam` hoist and duplicate-name
 > detection in safetensors headers. The asks to other repos were filed in their
@@ -166,9 +167,9 @@ missing is the mapping (the forward shipped in rupantara 0.7.0).
 | 1.8.b ✅ 1.8.0 | The HF safetensors door: `config.json`, the extended `cfg`, the pack (transpose, RoPE permutation, zero biases, tied or untied head); `llama` (import + batch == decode) and `llama-oracle` (the fixture gate); a synthetic tiny-llama test whose permutation is checked against an in-test half-split forward |
 | 1.8.c ✅ 1.8.0 | TinyLlama-1.1B: the untied head and the scale run; argmax-exact on its own fixture (two, as for SmolLM2) |
 | 1.8.d ✅ 1.8.0 | The GGUF door: `llama.*` KVs and `blk.N.*` (GGUF stores Meta's interleaved layout, so no permutation); `llama-gguf`, and `llama-cross` (both doors bit-identical) |
-| 1.8.e ✅ | Quantized llama GGUF through the existing dequantizers, with the drift report (`llama-qgguf`; every file == ggml's own dequantization) |
-| 1.8.f ✅ | LoRA and QLoRA over a llama import (`llama-lora`, `llama-qlora`: the head adapter, 8/8 on SmolLM2 and TinyLlama) |
-| 1.8.g | Persistence: `convert` and a `llama-load`, the extended `cfg` stored additively |
+| 1.8.e ✅ 1.8.1 | Quantized llama GGUF through the existing dequantizers, with the drift report (`llama-qgguf`; every file == ggml's own dequantization) |
+| 1.8.f ✅ 1.8.1 | LoRA and QLoRA over a llama import (`llama-lora`, `llama-qlora`: the head adapter, 8/8 on SmolLM2 and TinyLlama) |
+| 1.8.g ✅ 1.8.1 | Persistence: `convert` and a `llama-load`, the extended `cfg` stored additively (layout `hf-llama`: HF names and Q/K row order at source precision, Q8_0 packed; `cfg` F64 [8] + `cfg.ext` F64 [16], slots 8..23 by meaning) |
 | 1.8.h | Text: SmolLM2's tokenizer through akshara's GPT-2-format loader, if its pre-tokenizer matches |
 
 ## 1.x.x — later (unscheduled, demand-gated)

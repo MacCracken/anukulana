@@ -183,7 +183,10 @@ fn anuk_hf_n_head(text, fallback): i64 {
 
 # The tail both doors share: the "cfg" tensor, the metadata, and the signed,
 # streamed write. Returns 0 or -1.
-fn _cv_finish(b, cfg, src_path, out_path, sk): i64 {
+fn _cv_finish(b, cfg, src_path, out_path, sk): i64 { return _cv_finish_l(b, cfg, src_path, out_path, sk, "hf-gpt2"); }
+
+# _cv_finish with the file's anukulana.layout (1.8.x: "hf-llama", src/llama_tula.cyr).
+fn _cv_finish_l(b, cfg, src_path, out_path, sk, layout): i64 {
     var cfgv = t_alloc(8);
     store64(cfgv + 0 * 8, f64_from(ru_cfg_v(cfg)));
     store64(cfgv + 1 * 8, f64_from(ru_cfg_c(cfg)));
@@ -195,7 +198,7 @@ fn _cv_finish(b, cfg, src_path, out_path, sk): i64 {
     store64(cfgv + 7 * 8, f64_from(ru_cfg_bias(cfg)));
     var e = tula_builder_add_checked(b, "cfg", TULA_DT_F64, _nfs_shp1(8), 1, cfgv, 64);
     if (e == 0) { e = _nfs_common_meta(b, "model"); }
-    if (e == 0) { e = tula_builder_set_meta(b, "anukulana.layout", "hf-gpt2"); }
+    if (e == 0) { e = tula_builder_set_meta(b, "anukulana.layout", layout); }
     if (e == 0) { e = tula_builder_set_meta(b, "anukulana.config", _nfs_cfg_json(cfg)); }
     if (e == 0) { e = _nfs_file_meta(b, "anukulana.source", src_path); }
     if (e != 0) { return 0 - 1; }

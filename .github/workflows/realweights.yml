@@ -217,6 +217,11 @@ jobs:
       - name: Quantized llama GGUF == ggml's dequantization; drift reported
         run: make llama-qgguf LLAMA_MODEL="$LLAMA_MODEL" LLAMA_QWORK="$RUNNER_TEMP/llama-work"
 
+      # 1.8.g: convert to signed tula (both doors, Q8_0 kept packed), each reload bit-identical
+      # to the direct import, and llama-load on each file
+      - name: llama persistence (convert + llama-load)
+        run: make llama-persist LLAMA_MODEL="$LLAMA_MODEL"
+
   tinyllama:
     # 1.8.x: the llama door at scale, with an untied head: TinyLlama-1.1B (Apache-2.0, f32,
     # 4.4 GB), against its two committed HF fixtures. Peak memory is about 13 GB (8.8 GB of f64

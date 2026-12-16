@@ -1,9 +1,23 @@
 # anukulana — Current State
 
-> **Last refresh**: 2026-12-15 (1.8.0) | **Cadence**: every release.
+> **Last refresh**: 2026-12-15 (1.8.1) | **Cadence**: every release.
 > `CLAUDE.md` is preferences/process; this file is volatile state.
 
 ## Version
+
+**1.8.1 — 2026-12-15 (quantized llama GGUF, LoRA / QLoRA over llama, llama persistence).**
+- **What changed:** `llama-qgguf`, `llama-lora`, `llama-qlora`, `llama-load`, and `convert` for a
+  llama source (layout `hf-llama`; the descriptor stored additively as `cfg` F64 [8] plus `cfg.ext`
+  F64 [16]).
+- **Proven:**
+  - every quantized llama GGUF (SmolLM2's ten types, TinyLlama's Q2_K and Q4_K_M) imports with
+    0 params differing from ggml's own dequantization;
+  - the head adapter adapts 8/8 over SmolLM2 and TinyLlama, frozen and NF4, after the frozen
+    features x head equal rupantara's forward bit for bit;
+  - every converted file (SmolLM2 from four sources, TinyLlama) reloads bit-identical to its
+    direct import.
+- **Same results for GPT-2:** all 14 real-checkpoint commands match 1.6.2.
+- **Suite:** **868** on x86_64 and under qemu-aarch64 (+55, all in the `llama` suite).
 
 **1.8.0 — 2026-12-15 (the llama architecture, both doors).**
 - **What changed:** `llama`, `llama-oracle`, `llama-gguf` and `llama-cross` (`src/llama.cyr`). A
@@ -212,9 +226,9 @@ CHANGELOG.
 
 ## Next
 
-1.8.0 imports the llama architecture through both doors. Left in **1.8.x**: quantized llama GGUF with
-its drift report, LoRA and QLoRA over a llama import, persistence (`convert` and a `llama-load`), and
-text through SmolLM2's tokenizer (the bite plan is in `roadmap.md`). Left in **1.7.x**: be
+1.8.0 imports the llama architecture through both doors; 1.8.1 adds quantized llama GGUF, LoRA /
+QLoRA over llama, and persistence. Left in **1.8.x**: text through SmolLM2's tokenizer (bite 1.8.h;
+the plan is in `roadmap.md`). Left in **1.7.x**: be
 rupantara's 1.0 consumer gate on its `1.0.0-rc.N` tags (its 0.8.x). anukulana's own 1.x.x work is
 unblocked too: the
 bit-identical `lora_adam` hoist and duplicate-name detection in safetensors headers. Packed 4-bit

@@ -1,0 +1,407 @@
+# @public — 1.8.x (bite 1.8.g): `convert` for llama, and `llama-load`, the loader that runs
+# from the converted file. The llama counterpart of src/convert.cyr.
+#
+# File layout (anukulana.kind = "model", anukulana.layout = "hf-llama"):
+#   - HF llama's tensor set (_ll_spec) under its HF names and [out, in] shapes, with Wq / Wk in
+#     HF's half-split RoPE row order, each in its source dtype: F64 / F32 / F16 / BF16.
+#     - From safetensors the payloads are copied byte for byte.
+#     - From a llama.cpp GGUF the data is already [out, in], so nothing is transposed; attn_q /
+#       attn_k rows are moved back from Meta's interleaved order to HF's (row h*hd + p*hd/2 + i
+#       takes GGUF row h*hd + 2i + p, the inverse of llama.cpp's LlamaModel.permute). A block
+#       type is written as F32 holding exactly ggml's dequantized values, except Q8_0, which is
+#       kept packed (INT8 codes plus an F16 `<name>.scale` sidecar of [out, in / 32]: blocks
+#       run along dim 1), each row moved with its scales.
+#   - "cfg" F64 [8]: V, C, T (the full context), nh, nkv, NL, F, attn_bias, as every converted
+#     file stores it, and "cfg.ext" F64 [16]: the extended descriptor's slots 8..23 by meaning
+#     (norm kind, eps as N, position kind, RoPE base, RoPE scaling, MLP kind, head kind,
+#     QK-norm, gate, then the reserved slots, 0). Additive: a GPT-2 file is unchanged, and
+#     each loader refuses the other's layout.
+#   - metadata as convert writes it: kind, version, layout, the config, the source, and the
+#     config.json text beside a safetensors source as hf.config.
+#
+# The loader verifies the signature (as every anukulana loader does) and packs through the HF
+# door's mapping over a tula source, so a reload equals the direct import of either door bit
+# for bit; `convert` requires that of every file it writes.
+
+# How many HF llama tensors a model has: the embedding, 9 per layer, the final norm, and the
+# head when it is untied.
+fn _ll_count(cfg): i64 {
+    var n = 2 + 9 * ru_cfg_nl(cfg);
+    if (ru_cfg_head_kind(cfg) == 1) { n = n + 1; }
+    return n;
+}
+
+# Tensor i of the HF llama set: its HF name into hf, its GGUF name into gg (buffers of 96
+# bytes), its HF dims into dims ([out, in], or [n] with dims[1] = 0), and the head count of
+# its RoPE row permutation into ph (0: none). Returns 0, or -1 for i out of range.
+fn _ll_spec(cfg, i, hf, gg, dims, ph): i64 {
+    var V = ru_cfg_v(cfg); var C = ru_cfg_c(cfg); var F = ru_cfg_f(cfg);
+    var NL = ru_cfg_nl(cfg); var Ckv = ru_cfg_ckv(cfg);
+    store64(dims + 8, 0);
+    store64(ph, 0);
+    if (i < 0) { return 0 - 1; }
+    if (i == 0) {
+        _gpt2_lit(hf, "model.embed_tokens.weight"); _gpt2_lit(gg, "token_embd.weight");
+        store64(dims, V); store64(dims + 8, C);
+        return 0;
+    }
+    var j = i - 1;
+    if (j < 9 * NL) {
+        var L = j / 9;
+        var k = j % 9;
+        if (k == 0) {
+            _llama_name(hf, L, "input_layernorm.weight"); _ggpt2_name(gg, L, "attn_norm.weight");
+            store64(dims, C);
+        }
+        if (k == 1) {
+            _llama_name(hf, L, "self_attn.q_proj.weight"); _ggpt2_name(gg, L, "attn_q.weight");
+            store64(dims, C); store64(dims + 8, C); store64(ph, ru_cfg_nh(cfg));
+        }
+        if (k == 2) {
+            _llama_name(hf, L, "self_attn.k_proj.weight"); _ggpt2_name(gg, L, "attn_k.weight");
+            store64(dims, Ckv); store64(dims + 8, C); store64(ph, ru_cfg_nkv(cfg));
+        }
+        if (k == 3) {
+            _llama_name(hf, L, "self_attn.v_proj.weight"); _ggpt2_name(gg, L, "attn_v.weight");
+            store64(dims, Ckv); store64(dims + 8, C);
+        }
+        if (k == 4) {
+            _llama_name(hf, L, "self_attn.o_proj.weight"); _ggpt2_name(gg, L, "attn_output.weight");
+            store64(dims, C); store64(dims + 8, C);
+        }
+        if (k == 5) {
+            _llama_name(hf, L, "post_attention_layernorm.weight"); _ggpt2_name(gg, L, "ffn_norm.weight");
+            store64(dims, C);
+        }
+        if (k == 6) {
+            _llama_name(hf, L, "mlp.gate_proj.weight"); _ggpt2_name(gg, L, "ffn_gate.weight");
+            store64(dims, F); store64(dims + 8, C);
+        }
+        if (k == 7) {
+            _llama_name(hf, L, "mlp.up_proj.weight"); _ggpt2_name(gg, L, "ffn_up.weight");
+            store64(dims, F); store64(dims + 8, C);
+        }
+        if (k == 8) {
+            _llama_name(hf, L, "mlp.down_proj.weight"); _ggpt2_name(gg, L, "ffn_down.weight");
+            store64(dims, C); store64(dims + 8, F);
+        }
+        return 0;
+    }
+    j = j - 9 * NL;
+    if (j == 0) { _gpt2_lit(hf, "model.norm.weight"); _gpt2_lit(gg, "output_norm.weight"); store64(dims, C); return 0; }
+    if ((j == 1) && (ru_cfg_head_kind(cfg) == 1)) {
+        _gpt2_lit(hf, "lm_head.weight"); _gpt2_lit(gg, "output.weight");
+        store64(dims, V); store64(dims + 8, C);
+        return 0;
+    }
+    return 0 - 1;
+}
+
+# The GGUF row an HF row comes from: r itself, or (ph > 0) its place in Meta's interleaved
+# order (_llama_col, the map the safetensors pack applies).
+fn _ll_grow(r, ph, rows): i64 { return _llama_col(r, ph, rows); }
+
+# The "cfg.ext" tensor and the finish: cfg [8], the metadata and the signed write
+# (_cv_finish_l, layout "hf-llama"). Returns 0 or -1.
+fn _ll_finish(b, cfg, src_path, out_path, sk): i64 {
+    var ext = t_alloc(16);
+    var k = 0;
+    while (k < 16) { store64(ext + k * 8, f64_from(load64(cfg + (8 + k) * 8))); k = k + 1; }
+    if (tula_builder_add_checked(b, "cfg.ext", TULA_DT_F64, _nfs_shp1(16), 1, ext, 128) != 0) { return 0 - 1; }
+    return _cv_finish_l(b, cfg, src_path, out_path, sk, "hf-llama");
+}
+
+# A builder sized for the llama tensor set, a .scale sidecar beside each, cfg, cfg.ext and the
+# metadata.
+fn _ll_builder(cfg): i64 { return tula_builder_new_cap(2 * _ll_count(cfg) + 6); }
+
+# Convert the HF llama safetensors at `src_path` (its config.json beside it) into a signed
+# tula file at `out_path`, every tensor in its source dtype, byte for byte. Returns 0, or -1:
+# the config is refused, a tensor is missing, not HF's shape or not a float dtype, or the
+# write fails.
+fn anuk_convert_llama_st(src_path, out_path, sk): i64 {
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    if (anuk_llama_cfg(_cv_hf_config(src_path), cfg, 0) != 0) { return 0 - 1; }
+    var r = st_open_mmap(src_path);
+    if (r == 0) { return 0 - 1; }
+    var src = _gsrc(GSRC_ST(), r);
+    var b = _ll_builder(cfg);
+    if (b == 0) { return 0 - 1; }
+    var hf = alloc(96); var gg = alloc(96); var dims = alloc(16); var ph = alloc(8);
+    var n = _ll_count(cfg);
+    var i = 0;
+    while (i < n) {
+        _ll_spec(cfg, i, hf, gg, dims, ph);
+        var e = st_find(r, hf);
+        if (e == 0) { return 0 - 1; }
+        if (_gpt2_shape_ok(src, e, load64(dims), load64(dims + 8)) == 0) { return 0 - 1; }
+        var dt = _cv_dtype_st(st_entry_dtype(e));
+        if (dt < 0) { return 0 - 1; }
+        var nd = 1;
+        var shp = _nfs_shp1(load64(dims));
+        if (load64(dims + 8) != 0) { nd = 2; shp = _nfs_shp2(load64(dims), load64(dims + 8)); }
+        if (tula_builder_add_checked(b, _cv_dup(hf), dt, shp, nd, st_entry_data(r, e), st_entry_nbytes(e)) != 0) {
+            return 0 - 1;
+        }
+        i = i + 1;
+    }
+    return _ll_finish(b, cfg, src_path, out_path, sk);
+}
+
+# Rows of `rowbytes` from a GGUF payload p into dst in HF order: HF row r takes row
+# _ll_grow(r, ph, rows).
+fn _ll_rows(p, dst, rows, rowbytes, ph): i64 {
+    var r = 0;
+    while (r < rows) {
+        memcpy(dst + r * rowbytes, p + _ll_grow(r, ph, rows) * rowbytes, rowbytes);
+        r = r + 1;
+    }
+    return 0;
+}
+
+# A Q8_0 GGUF matrix of `rows` x `cols` kept packed in HF order: row r's int8 codes into
+# codes[r * cols ..] and its f16 block scales into scales[r * (cols / 32) ..], both from GGUF
+# row _ll_grow(r): each block is 2 scale bytes then 32 codes.
+fn _ll_q8_rows(p, codes, scales, rows, cols, ph): i64 {
+    var bpr = cols / 32;
+    var r = 0;
+    while (r < rows) {
+        var g = _ll_grow(r, ph, rows);
+        var c = 0;
+        while (c < bpr) {
+            var blk = p + (g * bpr + c) * 34;
+            memcpy(scales + (r * bpr + c) * 2, blk, 2);
+            memcpy(codes + r * cols + c * 32, blk + 2, 32);
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    return 0;
+}
+
+# A block-typed GGUF tensor as F32 in HF order (rows x cols; cols = n and rows = 1 for a
+# vector): ggml's dequantized values, exact in f32. rowbuf holds one row (f64). Returns 0/-1.
+fn _ll_dequant_rows(r, e, dst, rows, cols, ph, rowbuf): i64 {
+    var o = 0;
+    while (o < rows) {
+        if (gg_read_f64_range(r, e, _ll_grow(o, ph, rows) * cols, cols, rowbuf) != cols) { return 0 - 1; }
+        var k = 0;
+        while (k < cols) { store32(dst + (o * cols + k) * 4, f32_from(load64(rowbuf + k * 8))); k = k + 1; }
+        o = o + 1;
+    }
+    return 0;
+}
+
+# Convert a llama.cpp llama GGUF at `src_path` into a signed tula file at `out_path`, in HF
+# llama's names, shapes and Q/K row order (see the module head). Returns 0, or -1 as for
+# anuk_convert_llama_st.
+fn anuk_convert_llama_gg(src_path, out_path, sk): i64 {
+    var r = gg_open_mmap(src_path);
+    if (r == 0) { return 0 - 1; }
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    if (anuk_llama_gg_cfg(r, cfg, 0) != 0) { return 0 - 1; }
+    var b = _ll_builder(cfg);
+    if (b == 0) { return 0 - 1; }
+    var hf = alloc(96); var gg = alloc(96); var dims = alloc(16); var phc = alloc(8);
+    var n = _ll_count(cfg);
+    var bufs = alloc(n * 32);
+    var nbufs = 0;
+    var qmask = 0;
+    var pmask = 0;
+    var wide = ru_cfg_c(cfg);
+    if (ru_cfg_f(cfg) > wide) { wide = ru_cfg_f(cfg); }
+    var rowbuf = t_alloc(wide);
+    var rc = 0;
+    var i = 0;
+    while ((i < n) && (rc == 0)) {
+        _ll_spec(cfg, i, hf, gg, dims, phc);
+        var d0 = load64(dims);
+        var d1 = load64(dims + 8);
+        var ph = load64(phc);
+        var rows = d0;
+        var cols = d1;
+        if (d1 == 0) { rows = 1; cols = d0; }
+        var e = gg_find(r, gg);
+        var dt = 0 - 1;
+        if (e != 0) { dt = _cv_dtype_gg(gg_entry_gtype(e)); }
+        if ((e == 0) || (dt < 0)) { rc = 0 - 1; }
+        if (rc == 0) {                                   # ggml ne = [in, out]: [cols, rows]
+            if (d1 == 0) {
+                if ((gg_entry_ndim(e) != 1) || (gg_entry_dim(e, 0) != d0)) { rc = 0 - 1; }
+            } elif ((gg_entry_ndim(e) != 2) || (gg_entry_dim(e, 0) != d1) || (gg_entry_dim(e, 1) != d0)) {
+                rc = 0 - 1;
+            }
+        }
+        if (rc == 0) {
+            var gt = gg_entry_gtype(e);
+            var data = gg_entry_data(r, e);
+            var esz = 4;
+            if (dt == TULA_DT_F16) { esz = 2; }
+            var nbytes = rows * cols * esz;
+            var sname = 0;
+            var sdata = 0;
+            var snb = 0;
+            var sshp = 0;
+            if (gt == GG_T_Q8_0()) {
+                qmask = qmask | (1 << gt);
+                pmask = pmask | (1 << gt);
+                dt = TULA_DT_INT8;
+                nbytes = rows * cols;
+                snb = (nbytes / 32) * 2;
+                var cq = mmap_anon(nbytes);
+                var cs = mmap_anon(snb);
+                if ((cq == 0) || (cs == 0)) { rc = 0 - 1; }
+                else {
+                    store64(bufs + nbufs * 16, cq); store64(bufs + nbufs * 16 + 8, nbytes);
+                    store64(bufs + nbufs * 16 + 16, cs); store64(bufs + nbufs * 16 + 24, snb);
+                    nbufs = nbufs + 2;
+                    _ll_q8_rows(data, cq, cs, rows, cols, ph);
+                    data = cq;
+                    sdata = cs;
+                    sname = _cv_scale_name(hf);
+                    sshp = _nfs_shp1(d0 / 32);
+                    if (d1 != 0) { sshp = _nfs_shp2(d0, d1 / 32); }
+                }
+            } elif (gg_type_is_quant(gt) == 1) {
+                qmask = qmask | (1 << gt);
+                var q = mmap_anon(nbytes);
+                if (q == 0) { rc = 0 - 1; }
+                else {
+                    store64(bufs + nbufs * 16, q); store64(bufs + nbufs * 16 + 8, nbytes);
+                    nbufs = nbufs + 1;
+                    if (_ll_dequant_rows(r, e, q, rows, cols, ph, rowbuf) != 0) { rc = 0 - 1; }
+                    data = q;
+                }
+            } elif (ph != 0) {
+                var t = mmap_anon(nbytes);
+                if (t == 0) { rc = 0 - 1; }
+                else {
+                    store64(bufs + nbufs * 16, t); store64(bufs + nbufs * 16 + 8, nbytes);
+                    nbufs = nbufs + 1;
+                    _ll_rows(data, t, rows, cols * esz, ph);
+                    data = t;
+                }
+            }
+            if (rc == 0) {
+                var nd = 1;
+                var shp = _nfs_shp1(d0);
+                if (d1 != 0) { nd = 2; shp = _nfs_shp2(d0, d1); }
+                if (tula_builder_add_checked(b, _cv_dup(hf), dt, shp, nd, data, nbytes) != 0) { rc = 0 - 1; }
+                if ((rc == 0) && (sname != 0)) {
+                    if (tula_builder_add_checked(b, sname, TULA_DT_F16, sshp, nd, sdata, snb) != 0) { rc = 0 - 1; }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    if ((rc == 0) && (qmask != 0)) {
+        if (tula_builder_set_meta(b, "anukulana.source.quant", _cv_quant_list(qmask)) != 0) { rc = 0 - 1; }
+    }
+    if ((rc == 0) && (pmask != 0)) {
+        if (tula_builder_set_meta(b, "anukulana.packed", _cv_quant_list(pmask)) != 0) { rc = 0 - 1; }
+    }
+    if (rc == 0) { rc = _ll_finish(b, cfg, src_path, out_path, sk); }
+    var k = 0;
+    while (k < nbufs) { cyr_munmap(load64(bufs + k * 16), load64(bufs + k * 16 + 8)); k = k + 1; }
+    return rc;
+}
+
+# ---- loading a converted llama file -------------------------------------------------------
+# Open the converted llama model at `path`, check it (tula's strict validator, the Ed25519
+# signature under pk, kind "model" with layout "hf-llama", an F64 [8] cfg and an F64 [16]
+# cfg.ext describing the llama block anukulana imports), set the context to T_run (at most
+# the file's; 0 = the file's), and pack a fresh params buffer through the HF door's mapping.
+# cfg: anuk_llama_cfg_bytes() bytes. Returns the params, or 0 with a message. The file's
+# mapping is released before returning.
+fn anuk_llama_tula_import(path, pk, T_run, cfg): i64 {
+    var r = tula_open_mmap(path);
+    if (r == 0) { _anuk_eput("llama-load: open/validate failed\n"); return 0; }
+    var params = _ll_load(r, pk, T_run, cfg);
+    tula_close_mmap(r);
+    return params;
+}
+
+fn _ll_load(r, pk, T_run, cfg): i64 {
+    if (_nfs_check(r, pk, "llama-load") != 0) { return 0; }
+    var kind = tula_meta_get(r, "anukulana.kind");
+    var layout = tula_meta_get(r, "anukulana.layout");
+    if ((kind == 0) || (layout == 0)) {
+        _anuk_eput("llama-load: not a converted model (no anukulana.kind)\n");
+        return 0;
+    }
+    if ((streq(kind, "model") == 0) || (streq(layout, "hf-llama") == 0)) {
+        _anuk_eput("llama-load: not a converted llama model (layout "); _anuk_eput(layout); _anuk_eput(")\n");
+        return 0;
+    }
+    var ec = _nfs_tensor(r, "cfg", TULA_DT_F64, 8, 0 - 1);
+    var ex = _nfs_tensor(r, "cfg.ext", TULA_DT_F64, 16, 0 - 1);
+    if ((ec == 0) || (ex == 0)) { _anuk_eput("llama-load: no F64 [8] cfg and [16] cfg.ext tensors\n"); return 0; }
+    var cv = tula_entry_data(r, ec);
+    var xv = tula_entry_data(r, ex);
+    var k = 0;
+    while (k < 8) {                                      # whole numbers below 2^53 (sizes)
+        if (_llama_whole_f64(load64(cv + k * 8)) < 0) {
+            if ((k != 7) || (load64(cv + 56) != 0)) {
+                _anuk_eput("llama-load: a cfg value is not a whole number\n");
+                return 0;
+            }
+        }
+        k = k + 1;
+    }
+    var x = alloc(16 * 8);
+    k = 0;
+    while (k < 16) {
+        var v = load64(xv + k * 8);
+        if (v == 0) { store64(x + k * 8, 0); }           # +0.0: a default
+        else {
+            var w = _llama_whole_f64(v);
+            if (w < 1) { _anuk_eput("llama-load: a cfg.ext value is not a whole number\n"); return 0; }
+            store64(x + k * 8, w);
+        }
+        k = k + 1;
+    }
+    # the llama block anukulana imports: RMSNorm, RoPE, SwiGLU, no QK-norm or gate, no
+    # attention biases, unscaled RoPE, the reserved slots 0
+    var bias = f64_to(load64(cv + 56));
+    var okb = 1;
+    if ((load64(x) != 1) || (load64(x + 16) != 1) || (load64(x + 32) != 0) || (load64(x + 40) != 1)) { okb = 0; }
+    if ((load64(x + 56) != 0) || (load64(x + 64) != 0) || (bias != 0)) { okb = 0; }
+    k = 9;
+    while (k < 16) { if (load64(x + k * 8) != 0) { okb = 0; } k = k + 1; }
+    if (okb == 0) { _anuk_eput("llama-load: cfg.ext does not describe the llama block anukulana imports\n"); return 0; }
+    var Tf = f64_to(load64(cv + 16));
+    if (T_run == 0) { T_run = Tf; }
+    if ((T_run < 1) || (T_run > Tf)) { _anuk_eput("llama-load: T_run outside the file's context\n"); return 0; }
+    ru_cfg_init_ext(cfg, f64_to(load64(cv)), f64_to(load64(cv + 8)), T_run,
+      f64_to(load64(cv + 24)), f64_to(load64(cv + 32)), f64_to(load64(cv + 40)), f64_to(load64(cv + 48)), 0);
+    var rc = ru_cfg_set_norm(cfg, 1, load64(x + 8)) + ru_cfg_set_pos(cfg, 1, load64(x + 24), 0);
+    rc = rc + ru_cfg_set_mlp(cfg, 1) + ru_cfg_set_head(cfg, load64(x + 48));
+    if ((rc != 0) || (ru_cfg_check(cfg) != RU_OK())) { _anuk_eput("llama-load: bad cfg\n"); return 0; }
+    var np = ru_params_count(cfg);
+    var params = mmap_anon(np * 8);
+    if (params == 0) { _anuk_eput("llama-load: out of memory for the params\n"); return 0; }
+    var prc = _llama_pack_src(_gsrc(GSRC_TULA(), r), cfg, params, 0);
+    if (prc != 0) {
+        _llama_pack_err(prc);
+        cyr_munmap(params, np * 8);
+        return 0;
+    }
+    return params;
+}
+
+# 1 iff a config.json's text says model_type "llama" (convert's choice of door).
+fn anuk_hf_is_llama(text): i64 {
+    if (text == 0) { return 0; }
+    var root = bayan_json_v_parse_buf(text, strlen(text));
+    if (root == 0) { return 0; }
+    if (_llama_str_is(root, "model_type", "llama") == 1) { return 1; }
+    return 0;
+}
+
+# 1 iff the GGUF at r has general.architecture "llama".
+fn anuk_gg_is_llama(r): i64 {
+    var lenp = alloc(8);
+    var arch = gg_kv_str(r, "general.architecture", lenp);
+    if (arch == 0) { return 0; }
+    return _llama_bytes_is(arch, load64(lenp), "llama");
+}

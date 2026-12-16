@@ -6,14 +6,49 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
-Quantized llama GGUF and LoRA / QLoRA over llama (roadmap 1.8.x, bites 1.8.e and 1.8.f).
+## [1.8.1] - 2026-12-15
+
+Quantized llama GGUF, LoRA / QLoRA over llama, and llama persistence (roadmap 1.8.x, bites 1.8.e
+to 1.8.g).
 - **Quantized GGUF:** llama.cpp's own quantizer writes SmolLM2-135M in all ten of its standard types
   and TinyLlama-1.1B in Q2_K and Q4_K_M. Every file imports with **0 params differing** from
   ggml's own F32 dequantization of it, and the drift against the original weights is reported.
 - **LoRA / QLoRA:** the GPT-2 head adapter trains over a frozen llama import and over its
   NF4-quantized copy: 0/8 → 8/8 on SmolLM2 and on TinyLlama, whose head is untied.
+- **Persistence:** `convert` writes a llama model as a signed tula file from either door, and
+  `llama-load` runs it. Every file reloads bit-identical to the direct import.
 
 ### Added
+
+- **`convert` for llama** (bite 1.8.g, `src/llama_tula.cyr`). `convert` takes the llama path for
+  a GGUF whose `general.architecture` is `llama`, or a safetensors whose `config.json` says
+  `model_type` `llama`; any other source takes GPT-2's path, unchanged. The file
+  (`anukulana.layout` = `hf-llama`):
+  - **Tensors:** HF llama's set under HF names and `[out, in]` shapes, Wq / Wk in HF's
+    half-split RoPE row order, each in its source dtype.
+    - **From safetensors** the bytes are copied as they are.
+    - **From GGUF** nothing is transposed (the data is already `[out, in]`), and `attn_q` /
+      `attn_k` rows are moved back from Meta's interleaved order to HF's, inverting llama.cpp's
+      permutation. Block types become their exact F32 values, except Q8_0, kept packed (INT8
+      codes and an F16 `<name>.scale` of `[out, in / 32]`), each row moved with its scales.
+  - **The descriptor, stored additively:** `cfg` F64 [8] as every converted file has it, plus a
+    new `cfg.ext` F64 [16], the extended descriptor's slots 8..23 by meaning (norm kind, eps as
+    N, position kind, RoPE base, RoPE scaling, MLP kind, head kind, QK-norm, gate, then 0s).
+    A GPT-2 file is unchanged, and each loader refuses the other's layout.
+  - **Metadata** as GPT-2's: kind, version, layout, the config, the source, and `hf.config`.
+  - **The self-check:** the file reloads onto the direct import of its source, all 24
+    descriptor slots and every param, bit for bit, or `convert` fails.
+- **`llama-load <model.tula> [--pk <key file>]`**: run a converted llama file, signature
+  verified, through the batch == decode check.
+  - **The loader** (`anuk_llama_tula_import`) packs through the safetensors door's mapping over
+    the tula source.
+  - **It refuses:** an hf-gpt2 file, a context past the file's, a bad signature or key, and a
+    `cfg.ext` that is not the block anukulana imports (RMSNorm, RoPE, SwiGLU; no QK-norm, gate,
+    RoPE scaling or biases; reserved slots 0).
+- **`_cv_finish_l`** (`src/convert.cyr`): `convert`'s shared tail takes the layout; GPT-2 still
+  writes `hf-gpt2`.
+- **`make llama-persist`:** convert SmolLM2 from both doors and its Q8_0 GGUF into `build/`, and
+  `llama-load` each. The `llama` CI job runs it.
 
 - **`llama-lora <model.{safetensors,gguf}>`** and **`llama-qlora <model.{safetensors,gguf}>`**
   (bite 1.8.f): `gpt2-lora` and `gpt2-qlora` for llama, from either door (by the file's magic),
@@ -67,6 +102,15 @@ Quantized llama GGUF and LoRA / QLoRA over llama (roadmap 1.8.x, bites 1.8.e and
 
 ### Verified
 
+- **Persistence** (bite 1.8.g): every convert reloads bit-identical to its direct import (all
+  134,659,584 params, all 24 slots), and `llama-load` passes batch == decode on each file.
+  - **SmolLM2-135M, four sources:** the bf16 safetensors (a 269 MB file), the F32 GGUF (538 MB),
+    the Q8_0 GGUF (143 MB, packed) and the Q4_K_M GGUF (450 MB: Q8_0 packed, Q5_0, Q4_K and Q6_K
+    as F32).
+  - **TinyLlama-1.1B** from its safetensors (its untied head): a 4.4 GB file, all 1,100,433,408
+    params reloaded bit-identical, and `llama-load` passing batch == decode. `convert` plus
+    `llama-load` took 19 min 10 s, most of it SHA-512 over the file: signed once and verified
+    twice (the self-check and the load), at the pinned sigil's speed.
 - **LoRA / QLoRA over llama** (bite 1.8.f), each with the frozen features × head == the model
   forward (0 logit diffs) and 0/8 → 8/8 on the target map:
 
@@ -104,7 +148,17 @@ Quantized llama GGUF and LoRA / QLoRA over llama (roadmap 1.8.x, bites 1.8.e and
 
 ### Tests
 
-- **`tests/tcyr/llama.tcyr` (+31, 147):**
+- **`tests/tcyr/llama.tcyr` (+55, 171):**
+  - **persistence (+24):**
+    - both tiny llamas converted from safetensors and from GGUF, and Q8_0 (packed), Q4_0 and
+      Q6_K GGUFs converted; every file reloads bit-identical to its direct import;
+    - refused: an hf-llama file by the GPT-2 loader, an hf-gpt2 file by the llama loader, a
+      context past the file's, the wrong key, and a signed file whose `cfg.ext` sets QK-norm.
+  - **A test-data finding:** with the converter's Q/K row reorder switched off, only three of
+    the five GGUF round trips failed at first. common.cyr's `_fillq` is periodic in the index;
+    where its period divides the row width, every row is the same and a row permutation cannot
+    be seen (the Q4_0 and Q6_K cases). The quantized cases now use a hashed filler (`_fillh`),
+    and that mutant fails all five.
   - **the frozen features (+11):** on both tiny llamas (tied MQA; untied GQA at eps 1e-6) the
     features × head equal `ru_model_fwd_n`, bit for bit; a token outside [0, V) and an extended
     LayerNorm at eps 1e-6 are refused. A mutant whose final norm ignores the descriptor's eps
@@ -115,12 +169,14 @@ Quantized llama GGUF and LoRA / QLoRA over llama (roadmap 1.8.x, bites 1.8.e and
     Q3_K, Q4_K, Q5_K, Q6_K (256 wide) must import through the GGUF door bit-identical to the same
     model written as F32.
   - Each case first checks that the file really holds the type.
-- **Every suite:** 844 passed, on x86_64; the `llama` and `lora` suites also under qemu-aarch64.
+- **Every suite:** 868 passed, on x86_64 and under qemu-aarch64.
   - **GPT-2 unchanged:** the 14 real-checkpoint outputs, `gpt2-lora`, `gpt2-qlora`, `gpt2-tula`
     and the three `gpt2-qgguf` runs among them, are identical to 1.6.2's.
-  - **The files `gpt2-tula` and `convert` write** (checkpoint, adapter, converted model) are
-    byte-identical to 1.8.0's, written to the same paths. The adapter records its checkpoint's
-    file name, so it matches only at the same name.
+  - **The files `gpt2-tula` and `convert` write** (checkpoint, adapter, converted model) were
+    byte-identical to 1.8.0's before the version bump, written to the same paths; at 1.8.1 they
+    differ only in the `anukulana.version` they record. The adapter records its checkpoint's
+    file name, so it matches only at the same name. GPT-2's `convert` output is unchanged by the
+    llama dispatch.
 
 ## [1.8.0] - 2026-12-15
 

@@ -708,6 +708,24 @@ fn test_llama_gguf(): i64 {
 }
 
 # ---- quantized llama GGUF (1.8.e) -------------------------------------------------------
+# k/32 with k in [lo, hi] from a hash of the index, so no two rows repeat: common.cyr's
+# _fillq is periodic in the index, and where its period divides the row width every row is
+# the same, which hides a row permutation (found 1.8.g: a converter that skipped the Q/K row
+# reorder passed the Q4_0 and Q6_K cases).
+fn _fillh(p, n, seed, lo, hi): i64 {
+    var span = hi - lo + 1;
+    var i = 0;
+    while (i < n) {
+        var h = i * 6364136223846793005 + seed * 1442695040888963407 + 7;
+        h = h ^ (h >> 29);
+        h = h * 2685821657736338717;
+        var k = lo + ((h >> 33) % span);
+        store64(p + i * 8, f64_div(f64_from(k), f64_from(32)));
+        i = i + 1;
+    }
+    return 0;
+}
+
 # Every 2D weight of hf refilled with k/32, k in [lo, hi]: values the test writer's block
 # encoders hold exactly (fixed scale 1/32), so a quantized file must import bit for bit as
 # the same model written as F32.
@@ -715,18 +733,18 @@ fn _hf_q(hf, lo, hi): i64 {
     var V = load64(hf); var C = load64(hf + 8); var nh = load64(hf + 16); var nkv = load64(hf + 24);
     var NL = load64(hf + 32); var F = load64(hf + 40);
     var Ckv = nkv * (C / nh);
-    _fillq(load64(hf + 80), V * C, 1, lo, hi);
-    _fillq(load64(hf + 96), V * C, 2, lo, hi);
+    _fillh(load64(hf + 80), V * C, 1, lo, hi);
+    _fillh(load64(hf + 96), V * C, 2, lo, hi);
     var L = 0;
     while (L < NL) {
         var b = hf + 104 + L * 72;
-        _fillq(load64(b + 8), C * C, 10 + L, lo, hi);
-        _fillq(load64(b + 16), Ckv * C, 20 + L, lo, hi);
-        _fillq(load64(b + 24), Ckv * C, 30 + L, lo, hi);
-        _fillq(load64(b + 32), C * C, 40 + L, lo, hi);
-        _fillq(load64(b + 48), F * C, 50 + L, lo, hi);
-        _fillq(load64(b + 56), F * C, 60 + L, lo, hi);
-        _fillq(load64(b + 64), C * F, 70 + L, lo, hi);
+        _fillh(load64(b + 8), C * C, 10 + L, lo, hi);
+        _fillh(load64(b + 16), Ckv * C, 20 + L, lo, hi);
+        _fillh(load64(b + 24), Ckv * C, 30 + L, lo, hi);
+        _fillh(load64(b + 32), C * C, 40 + L, lo, hi);
+        _fillh(load64(b + 48), F * C, 50 + L, lo, hi);
+        _fillh(load64(b + 56), F * C, 60 + L, lo, hi);
+        _fillh(load64(b + 64), C * F, 70 + L, lo, hi);
         L = L + 1;
     }
     return 0;
@@ -831,6 +849,134 @@ fn test_llama_features(): i64 {
     return 0;
 }
 
+# ---- persistence: convert to tula and llama-load (1.8.g) ------------------------------------
+fn _lp(dir, name): i64 { return _c3(dir, "/", name); }
+
+# The two doors' sources for hf in dir: model.safetensors + config.json, and model.gguf (2-D
+# weights in ggml type qt). Returns the safetensors path; the GGUF is dir/model.gguf.
+fn _cv_sources(dir, hf, cfgtext, epsb, qt): i64 {
+    sys_mkdir(dir, 448);
+    var lp = alloc(8);
+    var st = _hf_st(hf, lp, 0, 0);
+    var sp = _lp(dir, "model.safetensors");
+    file_write_all(sp, st, load64(lp));
+    file_write_all(_lp(dir, "config.json"), cfgtext, strlen(cfgtext));
+    var gg = _hf_gg_q(hf, _hf_kvl(hf, 0, epsb), 0, qt, lp);
+    file_write_all(_lp(dir, "model.gguf"), gg, load64(lp));
+    return sp;
+}
+
+# 0 iff the two imports agree in all 24 descriptor slots and every param, bit for bit.
+fn _same_import(cA, pA, cB, pB): i64 {
+    if ((pA == 0) || (pB == 0)) { return 0 - 1; }
+    var k = 0;
+    while (k < ru_cfg_slots()) { if (load64(cA + k * 8) != load64(cB + k * 8)) { return 0 - 2; } k = k + 1; }
+    var np = ru_params_count(cA);
+    var d = 0;
+    var i = 0;
+    while (i < np) { if (load64(pA + i * 8) != load64(pB + i * 8)) { d = d + 1; } i = i + 1; }
+    return d;
+}
+
+fn _llama_tula_case(dir, hf, cfgtext, epsb, qt, st_too, name): i64 {
+    var sk = alloc(64); var pk = alloc(32);
+    anuk_demo_keypair(sk, pk);
+    var sp = _cv_sources(dir, hf, cfgtext, epsb, qt);
+    var gp = _lp(dir, "model.gguf");
+    if (st_too == 1) {
+        var o1 = _lp(dir, "st.tula");
+        assert_eq(anuk_convert_llama_st(sp, o1, sk), 0, "convert from safetensors");
+        var cA = alloc(anuk_llama_cfg_bytes()); var cB = alloc(anuk_llama_cfg_bytes());
+        var pA = anuk_llama_import(sp, 0, cA);
+        var pB = anuk_llama_tula_import(o1, pk, 0, cB);
+        assert_eq(_same_import(cA, pA, cB, pB), 0, _c2(name, ": safetensors -> tula reloads bit for bit"));
+        assert_eq(anuk_tula_import(o1, pk, 0, alloc(64)), 0, "the GPT-2 loader refuses an hf-llama file");
+        assert_eq(anuk_llama_tula_import(o1, pk, ru_cfg_t(cA) + 1, alloc(anuk_llama_cfg_bytes())), 0,
+          "a context past the file's is refused");
+        var seed2 = alloc(32);
+        var si = 0;
+        while (si < 32) { store8(seed2 + si, (si * 13 + 5) & 0xFF); si = si + 1; }
+        var sk2 = alloc(64); var pk2 = alloc(32);
+        ed25519_keypair(seed2, sk2, pk2);
+        assert_eq(anuk_llama_tula_import(o1, pk2, 0, alloc(anuk_llama_cfg_bytes())), 0, "the wrong key is refused");
+    }
+    var o2 = _lp(dir, "gg.tula");
+    assert_eq(anuk_convert_llama_gg(gp, o2, sk), 0, "convert from GGUF");
+    var cC = alloc(anuk_llama_cfg_bytes()); var cD = alloc(anuk_llama_cfg_bytes());
+    var pC = anuk_llama_gg_import(gp, 0, cC);
+    var pD = anuk_llama_tula_import(o2, pk, 0, cD);
+    assert_eq(_same_import(cC, pC, cD, pD), 0, _c2(name, ": GGUF -> tula reloads bit for bit"));
+    return 0;
+}
+
+# A signed hf-llama file whose cfg.ext describes QK-norm, which the llama door does not fill:
+# llama-load must refuse it before packing.
+fn _llama_bad_ext(path, sk): i64 {
+    var b = tula_builder_new_cap(8);
+    var cv = t_alloc(8);
+    var vals = alloc(8 * 8);
+    store64(vals, 11); store64(vals + 8, 8); store64(vals + 16, 6); store64(vals + 24, 2);
+    store64(vals + 32, 1); store64(vals + 40, 2); store64(vals + 48, 12); store64(vals + 56, 0);
+    var k = 0;
+    while (k < 8) { store64(cv + k * 8, f64_from(load64(vals + k * 8))); k = k + 1; }
+    var xv = t_alloc(16);
+    store64(xv, f64_from(1)); store64(xv + 8, f64_from(100000)); store64(xv + 16, f64_from(1));
+    store64(xv + 24, f64_from(10000)); store64(xv + 40, f64_from(1)); store64(xv + 48, f64_from(0));
+    store64(xv + 56, f64_from(1));                     # QK-norm
+    tula_builder_add_checked(b, "cfg", TULA_DT_F64, _nfs_shp1(8), 1, cv, 64);
+    tula_builder_add_checked(b, "cfg.ext", TULA_DT_F64, _nfs_shp1(16), 1, xv, 128);
+    _nfs_common_meta(b, "model");
+    tula_builder_set_meta(b, "anukulana.layout", "hf-llama");
+    return tula_builder_write_file_signed(b, path, sk);
+}
+
+fn test_llama_tula(): i64 {
+    var a = _c3(_c2("{\"model_type\": \"llama\", \"hidden_act\": \"silu\", \"vocab_size\": 11, ",
+        "\"hidden_size\": 8, \"num_attention_heads\": 2, \"num_key_value_heads\": 1, "),
+      "\"num_hidden_layers\": 2, \"intermediate_size\": 12, \"max_position_embeddings\": 6, ",
+      "\"rms_norm_eps\": 1e-05, \"rope_theta\": 10000.0, \"tie_word_embeddings\": true}");
+    _llama_tula_case("/tmp/anuk_llama_cv_a", _hf_new(11, 8, 2, 1, 2, 12, 6, 1, 10000, 100000, 41), a,
+      0x3727C5AC, 0, 1, "tied MQA");
+    var b = _c3(_c2("{\"model_type\": \"llama\", \"vocab_size\": 13, \"hidden_size\": 16, ",
+        "\"num_attention_heads\": 4, \"num_key_value_heads\": 2, \"num_hidden_layers\": 2, "),
+      "\"intermediate_size\": 20, \"max_position_embeddings\": 5, \"rms_norm_eps\": 1e-06, ",
+      "\"rope_theta\": 500000, \"tie_word_embeddings\": false}");
+    _llama_tula_case("/tmp/anuk_llama_cv_b", _hf_new(13, 16, 4, 2, 2, 20, 5, 0, 500000, 1000000, 77), b,
+      0x358637BD, 0, 1, "untied GQA");
+    # quantized GGUF sources: Q8_0 kept packed (rows moved with their scales), Q4_0 dequantized,
+    # Q6_K dequantized (256 wide); the config text only feeds the safetensors door, unused here
+    var c = _c3(_c2("{\"model_type\": \"llama\", \"vocab_size\": 11, \"hidden_size\": 32, ",
+        "\"num_attention_heads\": 4, \"num_key_value_heads\": 2, \"num_hidden_layers\": 2, "),
+      "\"intermediate_size\": 64, \"max_position_embeddings\": 6, \"rms_norm_eps\": 1e-05, ",
+      "\"tie_word_embeddings\": false}");
+    var hq = _hf_new(11, 32, 4, 2, 2, 64, 6, 0, 10000, 100000, 3);
+    _hf_q(hq, 0 - 128, 127);
+    _llama_tula_case("/tmp/anuk_llama_cv_q8", hq, c, 0x3727C5AC, GG_T_Q8_0(), 0, "Q8_0 GGUF, packed");
+    _hf_q(hq, 0 - 8, 7);
+    _llama_tula_case("/tmp/anuk_llama_cv_q4", hq, c, 0x3727C5AC, GG_T_Q4_0(), 0, "Q4_0 GGUF, dequantized");
+    var hk = _hf_new(11, 256, 4, 2, 1, 256, 4, 0, 10000, 100000, 5);
+    _hf_q(hk, 0 - 32, 31);
+    _llama_tula_case("/tmp/anuk_llama_cv_q6k", hk, c, 0x3727C5AC, 14, 0, "Q6_K GGUF, dequantized");
+    # each loader refuses the other's layout, and a cfg.ext that is not the llama block
+    var sk = alloc(64); var pk = alloc(32);
+    anuk_demo_keypair(sk, pk);
+    var gcfg = alloc(64);
+    ru_cfg_init(gcfg, 7, 8, 4, 2, 2, 1, 32, 1);
+    var gP = t_alloc(ru_params_count(gcfg));
+    _fillq(gP, ru_params_count(gcfg), 7, 0 - 8, 7);
+    var lp = alloc(8);
+    sys_mkdir("/tmp/anuk_llama_cv_g", 448);
+    file_write_all("/tmp/anuk_llama_cv_g/model.safetensors", _export_gpt2_dt(gcfg, gP, lp, 1), load64(lp));
+    var gsrc = "/tmp/anuk_llama_cv_g/model.safetensors";
+    assert_eq(anuk_convert_safetensors(gsrc, 2, "/tmp/anuk_llama_cv_g/g.tula", sk), 0, "a GPT-2 file converts");
+    assert_eq(anuk_llama_tula_import("/tmp/anuk_llama_cv_g/g.tula", pk, 0, alloc(anuk_llama_cfg_bytes())), 0,
+      "the llama loader refuses an hf-gpt2 file");
+    assert_gt(_llama_bad_ext("/tmp/anuk_llama_cv_g/bad.tula", sk), 0, "a hand-built hf-llama file writes");
+    assert_eq(anuk_llama_tula_import("/tmp/anuk_llama_cv_g/bad.tula", pk, 0, alloc(anuk_llama_cfg_bytes())), 0,
+      "a cfg.ext with QK-norm is refused");
+    return 0;
+}
+
 # ---- fuzz: the GGUF door on mutated files (1.8.d) ---------------------------------------
 # Each mutated image ends flush against an unmapped page, so an over-read faults. The gate:
 # no crash; gg_open gives a reader or 0; anuk_llama_gg_cfg gives 0 or -1; and on a 0 (with
@@ -895,6 +1041,7 @@ fn main(): i64 {
     test_llama_gguf();
     test_llama_quant();
     test_llama_features();
+    test_llama_tula();
     test_llama_gguf_fuzz();
     return assert_summary();
 }
