@@ -15,7 +15,7 @@ them: the weight **format** is `tula`; the transformer **forward** is `rupantara
 
 ## Status
 
-**1.7.0 — STABLE: the Type-3 reference, frozen at 1.0.0 + the GGUF door + text in, text out, on rupantara 0.7** ([`docs/api.md`](docs/api.md) +
+**1.8.0 — STABLE: the Type-3 reference, frozen at 1.0.0 + the GGUF door + text in, text out + the llama architecture** ([`docs/api.md`](docs/api.md) +
 [`STABILITY.md`](STABILITY.md); parsers fuzz-gated, audited —
 [`SECURITY.md`](SECURITY.md) and the 2026-11-09 P(-1) sweep,
 [`docs/audit/2026-11-09-audit.md`](docs/audit/2026-11-09-audit.md); benchmarks captured). The charter (import → run →
@@ -40,8 +40,11 @@ K-quants (Q2_K … Q6_K, so `Q4_K_M` and the other standard mixes; 1.6.1),
 each exactly as ggml dequantizes it; `gpt2-qgguf` reports the drift. *1.6.2:* `gpt2-text`
 takes a text prompt and continues it greedily — GPT-2's tokenizer through akshara,
 HF transformers' greedy continuations reproduced id for id (`make text-gate`). *1.7.0:* onto
-rupantara 0.7.1 and its public layout names, every real-checkpoint output unchanged. The
-TinyLlama-class (llama-architecture) mapping is the next lane, unblocked by rupantara 0.7.0; see
+rupantara 0.7.1 and its public layout names, every real-checkpoint output unchanged. *1.8.0:* the
+**llama architecture** through both doors (`llama`, `llama-gguf`, `llama-cross`, `llama-oracle`):
+SmolLM2-135M and TinyLlama-1.1B match HF's forward to f64 round-off when HF computes in float64,
+argmax-exact against HF in float32, and their safetensors and llama.cpp GGUF imports are
+bit-identical. Quantized llama GGUF, LoRA/QLoRA over llama and persistence come next; see
 [`docs/development/roadmap.md`](docs/development/roadmap.md). The Cyrius pin and
 the dependency tags are in [`cyrius.cyml`](cyrius.cyml); the CHANGELOG records
 each move.

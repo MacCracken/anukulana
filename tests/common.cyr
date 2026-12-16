@@ -76,6 +76,21 @@ fn _ggw_kv_str(buf, offp, key, v): i64 {
     _ggw_str(buf, offp, key); _ggw_u32(buf, offp, 8); _ggw_str(buf, offp, v);
     return 0;
 }
+# 1.8.x: a caller-built KV list, written by _ggw_finish's kvmode 2 instead of the GPT-2 set
+# (the list must carry general.architecture itself). vt 4: a u32 value; 6: an f32 given as
+# its raw 32 bits (so the test states the exact f32, rounding included); 8: a string.
+fn _ggw_kvl_new(): i64 {
+    var k = alloc(8 + 32 * 24);
+    store64(k, 0);
+    return k;
+}
+fn _ggw_kvl_add(kl, key, vt, v): i64 {
+    var e = kl + 8 + load64(kl) * 24;
+    store64(e, key); store64(e + 8, vt); store64(e + 16, v);
+    store64(kl, load64(kl) + 1);
+    return 0;
+}
+fn _ggw_set_kvl(w, kl): i64 { store64(w + 24, kl); return 0; }
 fn _ggw_tne(t, k): i64 { if (k == 0) { return load64(t + 16); } return load64(t + 24); }
 fn _ggw_tnelems(t): i64 {
     var n = load64(t + 16);
@@ -213,11 +228,25 @@ fn _ggw_finish(w, cfg, alignment, kvmode, out_len): i64 {
     store64(offp, 0);
     var n_kv = 4;                                    # arch + alignment + arr + str
     if (kvmode == 1) { n_kv = 8; }                   # + C/NL/nh/F
+    var kl = load64(w + 24);
+    if (kvmode == 2) { n_kv = 3 + load64(kl); }      # the list replaces arch
     _ggw_u32(buf, offp, GGUF_MAGIC());
     _ggw_u32(buf, offp, 3);                          # version 3
     _ggw_u64(buf, offp, ntens);
     _ggw_u64(buf, offp, n_kv);
-    _ggw_kv_str(buf, offp, "general.architecture", "gpt2");
+    if (kvmode != 2) { _ggw_kv_str(buf, offp, "general.architecture", "gpt2"); }
+    if (kvmode == 2) {
+        var q = 0;
+        while (q < load64(kl)) {
+            var ke = kl + 8 + q * 24;
+            var vt = load64(ke + 8);
+            _ggw_str(buf, offp, load64(ke));
+            _ggw_u32(buf, offp, vt);
+            if (vt == 8) { _ggw_str(buf, offp, load64(ke + 16)); }
+            else { _ggw_u32(buf, offp, load64(ke + 16)); }
+            q = q + 1;
+        }
+    }
     _ggw_kv_u32(buf, offp, "general.alignment", alignment);
     # skip-fodder: an array KV and a string KV the importer never reads —
     # the walk must skip them structurally

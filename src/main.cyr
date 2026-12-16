@@ -34,6 +34,8 @@ fn usage(fd): i64 {
     _u(fd, "                                        signed tula copy at source precision (self-checked)\n");
     _u(fd, "  gpt2-load <model.tula> [--pk <key>]   run from a converted file (batch==decode gate)\n");
     _u(fd, "  llama <model.safetensors>             llama-architecture import + run (batch==decode)\n");
+    _u(fd, "  llama-gguf <model.gguf>               llama import via GGUF + run (batch==decode)\n");
+    _u(fd, "  llama-cross <model.safetensors> <model.gguf>  llama cross-format bit-identity gate\n");
     _u(fd, "  llama-oracle <model.safetensors> <fixture.bin> [--f64]\n");
     _u(fd, "                                        llama HF-fidelity gate (--f64: the all-float64 fixture)\n");
     _u(fd, "  gpt2-text <model.{safetensors,gguf}> <prompt> [--n <count>] [--vocab <dir>] [--ids]\n");
@@ -113,6 +115,16 @@ fn _llama_run(path): i64 {
     if (params == 0) { _anuk_eput("llama: import failed\n"); return 1; }
     anuk_llama_describe(cfg);
     return _anuk_run_check_m("llama", "safetensors", cfg, params, 8);
+}
+
+# `llama-gguf <model.gguf>` (1.8.x) — the llama import through the GGUF door, config from
+# the llama.* metadata, and the batch-vs-decode check.
+fn _llama_gg_run(path): i64 {
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    var params = anuk_llama_gg_import(path, 0, cfg);        # mmap; full context
+    if (params == 0) { _anuk_eput("llama-gguf: import failed\n"); return 1; }
+    anuk_llama_describe(cfg);
+    return _anuk_run_check_m("llama", "GGUF", cfg, params, 8);
 }
 
 # `gpt2-gguf <model.gguf>` — the same check through the GGUF door (KV-driven
@@ -611,6 +623,14 @@ fn main(): i64 {
     if (streq(cmd, "llama") == 1) {
         if (_need(3, "anukulana: llama needs <model.safetensors> (config.json beside it)\n") == 0) { return 1; }
         return _llama_run(argv(2));
+    }
+    if (streq(cmd, "llama-gguf") == 1) {
+        if (_need(3, "anukulana: llama-gguf needs a <model.gguf>\n") == 0) { return 1; }
+        return _llama_gg_run(argv(2));
+    }
+    if (streq(cmd, "llama-cross") == 1) {
+        if (_need(4, "anukulana: llama-cross needs <model.safetensors> <model.gguf>\n") == 0) { return 1; }
+        return anuk_llama_cross(argv(2), argv(3));
     }
     if (streq(cmd, "llama-oracle") == 1) {
         if (_need(4, "anukulana: llama-oracle needs <model.safetensors> <fixture.bin> [--f64]\n") == 0) { return 1; }

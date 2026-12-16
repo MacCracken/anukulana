@@ -45,6 +45,10 @@ fn _gpt2_name(buf, L, suffix): i64 {
 fn GSRC_ST(): i64 { return 0; }
 # Source kind: a tula reader (tula_open_mmap / tula_read_file).
 fn GSRC_TULA(): i64 { return 1; }
+# Source kind (1.8.x): a GGUF reader (gg_open_mmap). Its dims are presented in row-major
+# order, outermost first, as safetensors and tula give them: a ggml weight of ne [in, out]
+# reads as shape [out, in], which is also its data order.
+fn GSRC_GG(): i64 { return 2; }
 fn _gsrc(kind, r): i64 {
     var s = alloc(16);
     store64(s, kind);
@@ -53,10 +57,12 @@ fn _gsrc(kind, r): i64 {
 }
 fn _gs_find(src, name): i64 {
     if (load64(src) == GSRC_TULA()) { return tula_find_name(load64(src + 8), name); }
+    if (load64(src) == GSRC_GG()) { return gg_find(load64(src + 8), name); }
     return st_find(load64(src + 8), name);
 }
 fn _gs_ndim(src, e): i64 {
     if (load64(src) == GSRC_TULA()) { return tula_entry_ndim(e); }
+    if (load64(src) == GSRC_GG()) { return gg_entry_ndim(e); }
     return st_entry_ndim(e);
 }
 fn _gs_dim(src, e, k): i64 {
@@ -64,10 +70,19 @@ fn _gs_dim(src, e, k): i64 {
         if (k < 0 || k >= tula_entry_ndim(e)) { return 0; }
         return tula_entry_dim(e, k);
     }
+    if (load64(src) == GSRC_GG()) {
+        var nd = gg_entry_ndim(e);
+        if (k < 0 || k >= nd) { return 0; }
+        return gg_entry_dim(e, nd - 1 - k);             # ne-order -> row-major
+    }
     return st_entry_dim(e, k);
 }
 fn _gs_read(src, e, start, n, dst): i64 {
     if (load64(src) == GSRC_TULA()) { return anuk_tula_read_f64_range(load64(src + 8), e, start, n, dst); }
+    if (load64(src) == GSRC_GG()) {
+        if (gg_read_f64_range(load64(src + 8), e, start, n, dst) != n) { return 0 - 1; }
+        return 0;
+    }
     return st_read_f64_range(load64(src + 8), e, start, n, dst);
 }
 

@@ -23,15 +23,17 @@
 | `gpt2-load <model.tula> [--pk <key file>]` *(1.5.0)* | import a converted file (signature verified; without `--pk`, against the demo key) and run the batch == KV-cache decode check |
 | `gpt2-text <model.{safetensors,gguf}> <prompt> [--n <count>] [--vocab <dir>] [--ids]` *(1.6.2)* | **text in, text out**: load GPT-2's tokenizer from HF's `vocab.json` + `merges.txt` (in `--vocab <dir>`, else beside the model) through akshara's GPT-2 profile, require its known ids (`Hello` 15496, ` world` 995, `,` 11, ` the` 262, `<\|endoftext\|>` 50256), import the model (GGUF by magic, else safetensors), and continue the prompt greedily through the KV-cache decode for up to `--n` tokens (default 20, at most 1,024), stopping at `<\|endoftext\|>` or a full context. The text goes to stdout as it is generated; the counts and ms per token to stderr; `--ids` adds `ids: <prompt ids> \| <generated ids>` to stderr. Greedy only. `make text-gate` requires HF transformers' greedy continuations of `tests/fixtures/gpt2_text_v1.tsv`'s prompts, id for id |
 | `gpt2-cross <model.safetensors> <model.gguf>` *(1.1.0)* | the **cross-format gate**: the same checkpoint through both foreign parsers must produce bit-identical packed params AND logits |
-| `llama <model.safetensors>` *(1.8.x)* | import a **llama-architecture** checkpoint (`LlamaForCausalLM`: RMSNorm, RoPE, SwiGLU, GQA, tied or untied head) from HF safetensors, its config from the `config.json` beside it, onto rupantara's extended descriptor; print the config, run the forward and cross-check batch == KV-cache decode (bit-identical) |
-| `llama-oracle <model.safetensors> <fixture.bin> [--f64]` *(1.8.x)* | the llama **HF-fidelity gate**: per-position argmax equal to HF's exactly, and the last row's maxrel ≤ 1e-4 against a fixture of HF in float32 (`tests/fixtures/llama_oracle_v1.bin`), or ≤ 1e-11 with `--f64` against HF in float64 throughout (`tests/fixtures/llama_oracle_f64_v1.bin`). `make llama-fidelity` runs both and `llama` on SmolLM2-135M |
+| `llama <model.safetensors>` *(1.8.0)* | import a **llama-architecture** checkpoint (`LlamaForCausalLM`: RMSNorm, RoPE, SwiGLU, GQA, tied or untied head) from HF safetensors, its config from the `config.json` beside it, onto rupantara's extended descriptor; print the config, run the forward and cross-check batch == KV-cache decode (bit-identical) |
+| `llama-gguf <model.gguf>` *(1.8.0)* | the llama import through the **GGUF door** (config from the `llama.*` metadata; no RoPE permutation, since llama.cpp's converter already undid HF's), run the forward, cross-check batch == KV-cache decode (bit-identical) |
+| `llama-cross <model.safetensors> <model.gguf>` *(1.8.0)* | the llama **cross-format gate**: both doors must give the same descriptor (all 24 slots), bit-identical packed params and logits. With a GGUF from llama.cpp's converter (`tests/oracle/gen_llama_gguf.sh`) it holds anukulana's HF RoPE permutation to llama.cpp's |
+| `llama-oracle <model.safetensors> <fixture.bin> [--f64]` *(1.8.0)* | the llama **HF-fidelity gate**: per-position argmax equal to HF's exactly, and the last row's maxrel ≤ 1e-4 against a fixture of HF in float32 (`tests/fixtures/llama_oracle_v1.bin`), or ≤ 1e-11 with `--f64` against HF in float64 throughout (`tests/fixtures/llama_oracle_f64_v1.bin`). `make llama-fidelity` runs both and `llama` on SmolLM2-135M |
 | `gpt2-qgguf <reference> <quantized.gguf>` *(1.6.0)* | a **llama.cpp-quantized GPT-2** (Q4_0 / Q4_1 / Q5_0 / Q5_1 / Q8_0; *(1.6.1)* the K-quants, e.g. `Q4_K_M`) against the unquantized import of the same checkpoint (HF safetensors, heads from a `config.json` beside it, or an F32 / F16 GGUF). Gates: same config, at least one block-typed tensor, NaN-free, batch == decode bit-identical, weights closer to the reference than zero is (relative RMS error < 1). Reported: the tensor types, the params that differ bit for bit *(1.6.1)*, the weight error (max, relative RMS), the logit drift and the argmax agreement over 8 positions. *(1.6.1)* `--fixture <fixture.bin>` adds the agreement with HF's argmax over the HF-oracle fixture's positions (48 for `tests/fixtures/gpt2_oracle_v1.bin`), for the file and for the reference |
 
 Exit code 0 = all gates PASS; 1 = a gate failed or an argument is missing (each
 command prints which); 2 = an unknown command or option *(1.2.2; an unknown
 command used to print the usage and exit 0)*. Results go to stdout, errors to
 stderr *(1.2.2)*. `help` / `--help` / `-h` print the usage. `make fidelity` wraps
-`gpt2-oracle` with the committed fixture; *(1.8.x)* `make llama-fidelity` runs both llama
+`gpt2-oracle` with the committed fixture; *(1.8.0)* `make llama-fidelity` runs both llama
 gates and `llama`.
 
 ## Module surface (frozen)
@@ -124,7 +126,7 @@ weights); the import holds ggml's dequantized values as f64.
 ### Fidelity — `src/oracle.cyr`
 `anuk_gpt2_oracle(model_path, fix_path)` → 0 | 1. Fixture format v1 documented
 at the module head; gate = exact argmax every position + last-row maxrel ≤
-`ORACLE_GATE_MAXREL()` (1e-5) + NaN-free. *(1.8.x)* `ORACLE_GATE_MAXREL_LLAMA()` (1e-4)
+`ORACLE_GATE_MAXREL()` (1e-5) + NaN-free. *(1.8.0)* `ORACLE_GATE_MAXREL_LLAMA()` (1e-4)
 and `ORACLE_GATE_MAXREL_F64()` (1e-11) are the llama gates (`src/llama.cyr`); the
 scoring is shared, and `gpt2-oracle`'s output is unchanged. *(1.6.1)*
 `anuk_oracle_agreement(fix_path, cfg, params, out)` → the positions whose argmax
@@ -198,7 +200,7 @@ last logits up to `n_new` times, stopping after `eot` (-1 for none) or when the 
 position would pass the context; `emit = 1` writes each id's bytes to stdout (not `eot`'s).
 Equal to recomputing the full forward at every step (`tests/tcyr/text.tcyr`).
 
-### llama — `src/llama.cyr` (added in the 1.8.x line)
+### llama — `src/llama.cyr` (added 1.8.0)
 The HF safetensors door for `LlamaForCausalLM`. A llama `cfg` is rupantara's extended
 descriptor: allocate `anuk_llama_cfg_bytes()` (`ru_cfg_slots()` × 8 = 192 bytes), not 64.
 `anuk_llama_cfg(text, cfg, T_run)` → 0 | -1 (with a message on stderr): fills `cfg` from a
@@ -220,6 +222,20 @@ behind the last failure, or 0.
 `anuk_llama_import(path, T_run, cfg)` → params | 0 (with a message naming the tensor or
 field): the config.json beside `path`, then the pack into a fresh mmap'd buffer.
 `anuk_llama_describe(cfg)` prints the descriptor's fields.
+*The GGUF door:* `anuk_llama_gg_cfg(r, cfg, T_run)` → 0 | -1 (with a message): the
+descriptor from a GGUF reader's `llama.*` metadata — `general.architecture` "llama";
+`embedding_length`, `block_count`, `feed_forward_length`, `attention.head_count`,
+`context_length` required; `attention.head_count_kv` (default: the heads); V from
+`token_embd`'s outer dim (`llama.vocab_size` must agree when given); tied when there is no
+`output.weight`; `rope.freq_base` a whole number (default 10000);
+`attention.layer_norm_rms_epsilon` required, an f32 mapped to 1/N when 1/N rounds to it.
+Refuses experts, RoPE scaling (a type other than `none`, or `rope_freqs.weight`), biases,
+and a `rope.dimension_count` / key or value length off the head dimension.
+`anuk_llama_gg_pack(r, cfg, params)` → as `anuk_llama_pack`, with GGUF names and no RoPE
+permutation; any dtype `gg_read_f64_range` reads. `anuk_llama_gg_import(path, T_run, cfg)`
+→ params | 0. `anuk_llama_cross(st_path, gg_path)` → 0 | 1: `llama-cross`.
+`gg_kv_float(r, key, found)` (`src/gguf.cyr`) → an f32 or f64 KV as f64 bits; `found` gets
+32, 64 or 0.
 `anuk_llama_oracle(model_path, fix_path, f64)` → 0 | 1: `llama-oracle`.
 Proven against SmolLM2-135M and TinyLlama-1.1B (untied head, 1.1 B params): argmax exact
 at all 48 fixture positions of each; last-row maxrel 1.69e-5 / 1.93e-5 against HF in float32

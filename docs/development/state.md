@@ -1,9 +1,23 @@
 # anukulana — Current State
 
-> **Last refresh**: 2026-12-15 (1.7.0) | **Cadence**: every release.
+> **Last refresh**: 2026-12-15 (1.8.0) | **Cadence**: every release.
 > `CLAUDE.md` is preferences/process; this file is volatile state.
 
 ## Version
+
+**1.8.0 — 2026-12-15 (the llama architecture, both doors).**
+- **What changed:** `llama`, `llama-oracle`, `llama-gguf` and `llama-cross` (`src/llama.cyr`). A
+  `LlamaForCausalLM` checkpoint imports onto rupantara 0.7's extended descriptor from HF safetensors
+  (config from `config.json`; Wq/Wk rows permuted from HF's half-split RoPE form) or from a llama.cpp
+  GGUF (config from `llama.*`; no permutation).
+- **Proven on SmolLM2-135M and TinyLlama-1.1B** (untied head, 1.1 B params, 13 GB at peak):
+  - argmax exact at all 48 positions of each HF fixture;
+  - last-row maxrel 1.69e-5 / 1.93e-5 against HF in float32 (gate 1e-4), and 6.1e-14 / 1.9e-13
+    against HF in float64 throughout (gate 1e-11);
+  - the two doors bit-identical, with the GGUF from llama.cpp's own converter.
+- **Same results for GPT-2:** all 14 real-checkpoint commands match 1.6.2.
+- **Suite:** **813** on x86_64 and under qemu-aarch64 (+122: the `llama` suite, 116, and the config
+  fuzz, 6).
 
 **1.7.0 — 2026-12-15 (onto rupantara 0.7.1).**
 - **What changed:** `[deps.rupantara]` 0.6.1 → 0.7.1, and all 233 calls to rupantara's 29 underscore
@@ -198,9 +212,11 @@ CHANGELOG.
 
 ## Next
 
-1.7.0 moved onto rupantara 0.7.1. Left in **1.7.x**: be rupantara's 1.0 consumer gate on its
-`1.0.0-rc.N` tags (its 0.8.x). **1.8.x**, the llama architecture, is unblocked: rupantara 0.7.0 runs
-the llama-class block from its extended descriptor. anukulana's own 1.x.x work is unblocked too: the
+1.8.0 imports the llama architecture through both doors. Left in **1.8.x**: quantized llama GGUF with
+its drift report, LoRA and QLoRA over a llama import, persistence (`convert` and a `llama-load`), and
+text through SmolLM2's tokenizer (the bite plan is in `roadmap.md`). Left in **1.7.x**: be
+rupantara's 1.0 consumer gate on its `1.0.0-rc.N` tags (its 0.8.x). anukulana's own 1.x.x work is
+unblocked too: the
 bit-identical `lora_adam` hoist and duplicate-name detection in safetensors headers. Packed 4-bit
 `convert` needs tula's int4, which shipped in tula 1.8.0 (2026-11-12); anukulana still declares tula
 1.6.1. Requests filed with other repos on 2026-11-09: rupantara's two (the softmax `exp` cost, the 29

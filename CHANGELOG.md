@@ -6,11 +6,16 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
-The llama architecture, through the Hugging Face safetensors door (roadmap 1.8.x, bites 1.8.a to
-1.8.c). A `LlamaForCausalLM` checkpoint imports onto rupantara 0.7's extended descriptor and runs.
-When HF also computes in float64, the forward matches HF's to f64 round-off: last-row maxrel
-6.1e-14 on SmolLM2-135M and 1.9e-13 on TinyLlama-1.1B, whose untied head and 1.1 billion
-parameters are the scale check. Every GPT-2 command's output is unchanged.
+## [1.8.0] - 2026-12-15
+
+The llama architecture, through both doors (roadmap 1.8.x, bites 1.8.a to 1.8.d). A
+`LlamaForCausalLM` checkpoint imports onto rupantara 0.7's extended descriptor from Hugging Face
+safetensors or from a llama.cpp GGUF, and runs. When HF also computes in float64, the forward
+matches HF's to f64 round-off: last-row maxrel 6.1e-14 on SmolLM2-135M and 1.9e-13 on
+TinyLlama-1.1B, whose untied head and 1.1 billion parameters are the scale check. The two doors
+give bit-identical params on both models, and the GGUF comes from llama.cpp's own converter, so
+anukulana's RoPE permutation is checked against llama.cpp's. Every GPT-2 command's output is
+unchanged.
 
 ### Added
 
@@ -19,6 +24,36 @@ parameters are the scale check. Every GPT-2 command's output is unchanged.
   (bit-identical on SmolLM2-135M).
 - **`llama-oracle <model.safetensors> <fixture.bin> [--f64]`**: the llama HF-fidelity gate. Argmax
   must equal HF's at every position, and the last row's maxrel must be within the gate.
+- **`llama-gguf <model.gguf>`** (bite 1.8.d): the llama import through the GGUF door, config from
+  the `llama.*` metadata, and the batch == decode run.
+- **`llama-cross <model.safetensors> <model.gguf>`**: the same checkpoint through both doors must
+  give the same descriptor in all 24 slots, the same packed params bit for bit, and the same
+  logits over 8 positions.
+- **The GGUF door** (`src/llama.cyr`: `anuk_llama_gg_cfg`, `anuk_llama_gg_pack`,
+  `anuk_llama_gg_import`, `anuk_llama_cross`). It shares the safetensors door's pack.
+  - **No permutation.** llama.cpp's converter (`LlamaModel.permute`) already undoes HF's
+    `rotate_half` layout, so GGUF's `attn_q` / `attn_k` rows are Meta's interleaved order.
+  - **The same transpose.** ggml's `ne [in, out]` row-major data is HF's `[out, in]`. A GGUF
+    tensor source (`GSRC_GG`, `src/gpt2.cyr`) presents its dims in row-major order, so the
+    pack's shape checks are unchanged.
+  - **The config comes from the metadata.** `general.architecture` must be `llama`; the
+    `llama.*` sizes are required; V is `token_embd`'s outer dim (`llama.vocab_size`, when given,
+    must agree); the head is tied when there is no `output.weight`.
+  - **eps is an f32 in GGUF** (`9.9999997e-06` for 1e-5), so it maps to 1/N when 1/N rounds to
+    that f32: strictly between the midpoints to its f32 neighbours (`_llama_f32_near`). Both doors
+    then build the same descriptor.
+  - **Refused, with a message:** experts, RoPE scaling (a scaling type other than `none`, or a
+    `rope_freqs` tensor), biases, an odd head dimension, a `rope.dimension_count` or key/value
+    length off the head dimension, an eps that is not 1/N.
+  - Any GGUF dtype the reader takes is accepted (F32, F16 and the block types).
+- **`gg_kv_float`** (`src/gguf.cyr`): a float KV (f32 or f64) as an f64 bit pattern, with its
+  width.
+- **`tests/oracle/gen_llama_gguf.sh`**: writes a checkpoint's F32 GGUF with llama.cpp's own
+  `convert_hf_to_gguf.py`, at the commit `gen_kquants.sh` builds (tag b12242, fetched as a tarball
+  by SHA). On SmolLM2-135M and TinyLlama-1.1B:
+  - **SmolLM2:** 134,659,584 params and 393,216 logits, 0 differing between the doors.
+  - **TinyLlama:** 1,100,433,408 params and 256,000 logits, 0 differing. Its untied head comes
+    from `output.weight`; `llama-gguf` takes 19 s.
 - **`src/llama.cyr`**: `anuk_llama_cfg`, `anuk_llama_pack`, `anuk_llama_import`,
   `anuk_llama_describe`, `anuk_llama_oracle`, `anuk_llama_cfg_bytes` (a llama `cfg` is
   rupantara's 24-slot extended descriptor, 192 bytes) and `anuk_llama_bad_name`.
@@ -64,10 +99,14 @@ parameters are the scale check. Every GPT-2 command's output is unchanged.
   - **Cost:** `llama` takes 20 s end to end, about 11 s of it the import; peak resident memory
     is 13.0 GB (8.8 GB of f64 params plus the mapped file).
 - **`make llama-fidelity`** runs both gates and `llama` on `~/models/smollm2-135m`, and
-  **`make tinyllama-fidelity`** runs them on `~/models/tinyllama-1.1b`.
+  **`make tinyllama-fidelity`** runs them on `~/models/tinyllama-1.1b`. **`make llama-cross`** and
+  **`make tinyllama-cross`** run `llama-gguf` and `llama-cross` on the GGUF beside each; the
+  TinyLlama one needs about 20 GB of memory (two imports), so it is a local gate.
 - **`realweights.yml` gains two jobs, `llama` and `tinyllama`.** Each fetches its checkpoint and
   `config.json` at the pinned revision, sha256-checked, and runs its make target. TinyLlama is
-  fetched each run, not cached. Neither job has run on GitHub yet.
+  fetched each run, not cached. The `llama` job also writes SmolLM2's GGUF with llama.cpp's
+  converter (pinned package versions) and runs `make llama-cross`. Neither job has run on GitHub
+  yet.
 
 ### Changed
 
@@ -75,6 +114,8 @@ parameters are the scale check. Every GPT-2 command's output is unchanged.
   as a parameter. GPT-2's gate is still 1e-5, and `gpt2-oracle`'s output is unchanged.
 - **`src/main.cyr`:** `_anuk_run_check` names its model, for `llama`'s report. GPT-2's report is
   unchanged.
+- **`tests/common.cyr`:** the test GGUF writer takes a caller-built KV list (u32, f32 as raw bits,
+  string), alongside its GPT-2 metadata; its existing modes are unchanged.
 
 ### Performance
 
@@ -90,7 +131,7 @@ parameters are the scale check. Every GPT-2 command's output is unchanged.
 
 ### Tests
 
-- **`tests/tcyr/llama.tcyr`, a new suite (71 assertions):**
+- **`tests/tcyr/llama.tcyr`, a new suite (116 assertions):**
   - the config reader on SmolLM2's and TinyLlama's configs, the defaults, and 14 refusals;
   - the RoPE permutation worked by hand, and a check that it is a permutation;
   - **two synthetic llamas written in HF's layout:** tied MQA at base 10000 (as a float) and
@@ -104,7 +145,19 @@ parameters are the scale check. Every GPT-2 command's output is unchanged.
     partial one), with and without the permutation, every value checked after a sentinel fill;
     also exactly one block, and one row. The forward tests could not catch a block bug, since
     their matrices have fewer than 64 rows. A mutant that indexes a block's columns from the
-    block start fails exactly the two multi-block cases.
+    block start fails exactly the two multi-block cases;
+  - **the GGUF door (+45):**
+    - both tiny llamas written as llama.cpp lays them out, with the permutation written from
+      llama.cpp's definition (reshape to heads × 2 × hd/2, swap the middle axes); GGUF params equal
+      the HF door's bit for bit, with the same descriptor, and decode equals batch;
+    - the f32-eps mapping: 1/100000 rounds to f32(1e-5) and 1/99999 and 1/100001 do not; f32(3e-5)
+      is refused;
+    - 11 metadata refusals and the defaults (no `head_count_kv` is MHA, no `freq_base` is 10000,
+      no `output.weight` is tied);
+    - **a fuzz of the GGUF door:** 3,000 mutated files against a guard page, through `gg_open`,
+      `anuk_llama_gg_cfg` and `anuk_llama_gg_pack`; no crash, every result in range.
+  - **Mutation (GGUF):** permuting the GGUF's Q/K again fails the two cross cases; not reversing
+    ggml's dim order fails four; checking the f32 eps as an exact f64 fails eleven.
 - **Mutation.** Dropping the Q permutation, dropping the K permutation, or storing the
   projections untransposed each fails the two forward assertions. On the real checkpoint,
   dropping the Q permutation, or permuting Wk over the query heads, fails both fixtures on
@@ -115,8 +168,9 @@ parameters are the scale check. Every GPT-2 command's output is unchanged.
   is 0 or -1; every accepted text gives a descriptor rupantara accepts. The pack needs no fuzz of
   its own: it reads through the already-fuzzed safetensors reader's bounds-checked ranges, and
   writes only at offsets computed from the checked config.
-- **Every suite:** 768 passed (+77), on x86_64 and under qemu-aarch64. The 14 GPT-2 real-checkpoint
-  commands' outputs are identical to 1.6.2's.
+- **Every suite:** 813 passed (+122), on x86_64 and under qemu-aarch64. The 14 GPT-2 real-checkpoint
+  commands' outputs are identical to 1.6.2's. The tula files they write differ only in the
+  `anukulana.version` they record, now `1.8.0` (as 1.7.0 recorded).
 
 
 ## [1.7.0] - 2026-12-15

@@ -288,6 +288,21 @@ fn gg_kv_str(r, key, out_len): i64 {
     return buf + off + 8;
 }
 
+# read a float KV (f32 or f64) by key, as an f64 bit pattern (1.8.x: llama's
+# rope.freq_base and layer_norm_rms_epsilon). An f32 widens exactly. `found` (i64 cell)
+# is set to the value's width, 32 or 64, or 0 when the key is absent or not a float.
+fn gg_kv_float(r, key, found): i64 {
+    store64(found, 0);
+    var kv = _gg_kv_find(r, key);
+    if (kv == 0) { return 0; }
+    var t = load64(kv + 16);
+    var buf = load64(r);
+    var off = load64(kv + 24);
+    if (t == 6) { store64(found, 32); return _st_f32_to_f64(_gg_u32(buf, off)); }
+    if (t == 12) { store64(found, 64); return _gg_u64(buf, off); }
+    return 0;
+}
+
 # ---- open (untrusted) ---------------------------------------------------------
 # Returns a reader, or 0 on any structural breach.
 fn gg_open(buf, len): i64 {
