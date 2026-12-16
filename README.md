@@ -15,7 +15,7 @@ them: the weight **format** is `tula`; the transformer **forward** is `rupantara
 
 ## Status
 
-**1.8.1 — STABLE: the Type-3 reference, frozen at 1.0.0 + the GGUF door + text in, text out + the llama architecture** ([`docs/api.md`](docs/api.md) +
+**1.8.2 — STABLE: the Type-3 reference, frozen at 1.0.0 + the GGUF door + text in, text out + the llama architecture** ([`docs/api.md`](docs/api.md) +
 [`STABILITY.md`](STABILITY.md); parsers fuzz-gated, audited —
 [`SECURITY.md`](SECURITY.md) and the 2026-11-09 P(-1) sweep,
 [`docs/audit/2026-11-09-audit.md`](docs/audit/2026-11-09-audit.md); benchmarks captured). The charter (import → run →
@@ -46,7 +46,9 @@ SmolLM2-135M and TinyLlama-1.1B match HF's forward to f64 round-off when HF comp
 argmax-exact against HF in float32, and their safetensors and llama.cpp GGUF imports are
 bit-identical. *1.8.1:* quantized llama GGUF (`llama-qgguf`, every file equal to ggml's own
 dequantization), LoRA / QLoRA over llama (`llama-lora`, `llama-qlora`), and llama persistence
-(`convert` to a signed tula file from either door, `llama-load`). Text for llama comes next; see
+(`convert` to a signed tula file from either door, `llama-load`). *1.8.2:* text in, text out for
+llama (`llama-text`): SmolLM2's own `tokenizer.json` through akshara 1.3.3, HF transformers'
+greedy continuations reproduced id for id through both doors (`make llama-text`). See
 [`docs/development/roadmap.md`](docs/development/roadmap.md). The Cyrius pin and
 the dependency tags are in [`cyrius.cyml`](cyrius.cyml); the CHANGELOG records
 each move.

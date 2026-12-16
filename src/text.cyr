@@ -1,10 +1,11 @@
-# text.cyr — text in, text out: GPT-2's own tokenizer around the imported model.
+# text.cyr — text in, text out: the model's own tokenizer around the imported model.
 #
 # Tokenizing is akshara's (ADR 0001): its pretrained-GPT-2 profile (dist/akshara-gpt2.cyr,
-# since akshara 1.3.2) gives the ids HF's GPT-2 tokenizer gives. This module only reads
-# HF's two tokenizer files into the (pointer, length) lists akshara takes, and drives the
-# imported model's KV-cache decode greedily. It stays greedy: the sampler zoo belongs to
-# the Type-2 reference, per rupantara's scope.
+# since akshara 1.3.2) gives the ids HF's GPT-2 tokenizer gives, and SmolLM2's through its
+# digit-split and partial-vocabulary entries (akshara 1.3.3). This module only reads HF's
+# tokenizer files (vocab.json + merges.txt, or tokenizer.json) into the (pointer, length)
+# lists akshara takes, and drives the imported model's KV-cache decode greedily. It stays
+# greedy: the sampler zoo belongs to the Type-2 reference, per rupantara's scope.
 
 # Largest tokenizer file anuk_vocab_load reads (GPT-2's vocab.json is 1.0 MB).
 fn ANUK_VOCAB_FILE_MAX(): i64 { return 67108864; }
@@ -49,26 +50,10 @@ fn anuk_vocab_load(vocab_path, merges_path): i64 {
     if (vb == 0) { return 0 - 1; }
     var root = bayan_json_v_parse_buf(vb, load64(lenbox));
     if (root == 0) { return 0 - 2; }
-    if (bayan_json_v_is_obj(root) == 0) { return 0 - 2; }
-    var n = bayan_json_v_obj_len(root);
-    if (n < 1) { return 0 - 2; }
-    var toks = alloc(16 * n);
-    var seen = alloc(n);
-    memset(seen, 0, n);
-    var i = 0;
-    while (i < n) {
-        var k = bayan_json_v_obj_key(root, i);
-        var v = bayan_json_v_obj_val(root, i);
-        if (k == 0) { return 0 - 2; }
-        if (bayan_json_v_is_int(v) == 0) { return 0 - 2; }
-        var id = bayan_json_v_int(v);
-        if ((id < 0) || (id >= n)) { return 0 - 3; }
-        if (load8(seen + id) != 0) { return 0 - 3; }
-        store8(seen + id, 1);
-        store64(toks + id * 16, str_data(k));
-        store64(toks + id * 16 + 8, str_len(k));
-        i = i + 1;
-    }
+    var nb = alloc(8);
+    var toks = _anuk_vocab_toks(root, nb);
+    if (toks == 0) { return load64(nb); }
+    var n = load64(nb);
     var mb = file_read_whole_max(merges_path, ANUK_VOCAB_FILE_MAX(), lenbox);
     if (mb == 0) { return 0 - 4; }
     var cap = GPT2_TOK_MAX_MERGES();
@@ -76,6 +61,167 @@ fn anuk_vocab_load(vocab_path, merges_path): i64 {
     var m = _anuk_merge_lines(mb, load64(lenbox), merges, cap);
     if (m < 0) { return 0 - 4; }
     var r = gpt2_tok_load(toks, n, merges, m);
+    if (r < 0) { return r - 10; }
+    return r;
+}
+
+# A JSON object token string -> id as the (pointer, length) list akshara takes, in id
+# order (pointing into the parsed strings). Returns the list with its size in *nb, or 0
+# with *nb = -2 (not a non-empty object of string -> integer) or -3 (the ids are not
+# 0..n-1, each exactly once).
+fn _anuk_vocab_toks(root, nb): i64 {
+    store64(nb, 0 - 2);
+    if (bayan_json_v_is_obj(root) == 0) { return 0; }
+    var n = bayan_json_v_obj_len(root);
+    if (n < 1) { return 0; }
+    var toks = alloc(16 * n);
+    var seen = alloc(n);
+    memset(seen, 0, n);
+    var i = 0;
+    while (i < n) {
+        var k = bayan_json_v_obj_key(root, i);
+        var v = bayan_json_v_obj_val(root, i);
+        if (k == 0) { return 0; }
+        if (bayan_json_v_is_int(v) == 0) { return 0; }
+        var id = bayan_json_v_int(v);
+        if ((id < 0) || (id >= n) || (load8(seen + id) != 0)) { store64(nb, 0 - 3); return 0; }
+        store8(seen + id, 1);
+        store64(toks + id * 16, str_data(k));
+        store64(toks + id * 16 + 8, str_len(k));
+        i = i + 1;
+    }
+    store64(nb, n);
+    return toks;
+}
+
+# 1 when obj's key is missing or null.
+fn _anuk_j_none(obj, key): i64 {
+    var v = bayan_json_v_obj_get_by_cstr(obj, key);
+    if (v == 0) { return 1; }
+    return bayan_json_v_is_null(v);
+}
+
+# 1 when obj's key is missing, null or false.
+fn _anuk_j_off(obj, key): i64 {
+    var v = bayan_json_v_obj_get_by_cstr(obj, key);
+    if ((v == 0) || (bayan_json_v_is_null(v) == 1)) { return 1; }
+    if (bayan_json_v_is_bool(v) == 0) { return 0; }
+    return 1 - bayan_json_v_bool(v);
+}
+
+# 1 when v is an object whose key is the boolean b.
+fn _anuk_j_bool_is(v, key, b): i64 {
+    if ((v == 0) || (bayan_json_v_is_obj(v) == 0)) { return 0; }
+    var f = bayan_json_v_obj_get_by_cstr(v, key);
+    if ((f == 0) || (bayan_json_v_is_bool(f) == 0)) { return 0; }
+    if (bayan_json_v_bool(f) == b) { return 1; }
+    return 0;
+}
+
+# 1 when v is an object whose "type" is the string lit.
+fn _anuk_j_type_is(v, lit): i64 {
+    if ((v == 0) || (bayan_json_v_is_obj(v) == 0)) { return 0; }
+    if (_llama_str_is(v, "type", lit) == 1) { return 1; }
+    return 0;
+}
+
+# 1 when pre is HF tokenizers' Sequence [Digits {individual_digits: true}, ByteLevel
+# {add_prefix_space: false, use_regex: true}] (ByteLevel's trim_offsets moves offsets, not ids).
+fn _anuk_pretok_is_digits(pre): i64 {
+    if (_anuk_j_type_is(pre, "Sequence") == 0) { return 0; }
+    var seq = bayan_json_v_obj_get_by_cstr(pre, "pretokenizers");
+    if ((seq == 0) || (bayan_json_v_is_arr(seq) == 0)) { return 0; }
+    if (bayan_json_v_arr_len(seq) != 2) { return 0; }
+    var dg = bayan_json_v_arr_get(seq, 0);
+    var bl = bayan_json_v_arr_get(seq, 1);
+    if ((_anuk_j_type_is(dg, "Digits") == 0) || (_anuk_j_bool_is(dg, "individual_digits", 1) == 0)) { return 0; }
+    if ((_anuk_j_type_is(bl, "ByteLevel") == 0) || (_anuk_j_bool_is(bl, "use_regex", 1) == 0)) { return 0; }
+    if (_anuk_j_bool_is(bl, "add_prefix_space", 0) == 0) { return 0; }
+    return 1;
+}
+
+# 1 when model is a plain BPE: type "BPE", and no unk_token, byte fallback, dropout,
+# continuing-subword prefix or end-of-word suffix, and merges not ignored.
+fn _anuk_model_is_bpe(model): i64 {
+    if (_anuk_j_type_is(model, "BPE") == 0) { return 0; }
+    if ((_anuk_j_none(model, "unk_token") == 0) || (_anuk_j_none(model, "dropout") == 0)) { return 0; }
+    if (_anuk_j_none(model, "continuing_subword_prefix") == 0) { return 0; }
+    if (_anuk_j_none(model, "end_of_word_suffix") == 0) { return 0; }
+    if ((_anuk_j_off(model, "byte_fallback") == 0) || (_anuk_j_off(model, "ignore_merges") == 0)) { return 0; }
+    return 1;
+}
+
+# model.merges as the (pointer, length) "left right" lines akshara takes, into out (room for
+# cap). Each is a string "left right" (pointing into the parsed text) or a [left, right] pair
+# (joined into a fresh buffer). Returns the count, or -1 a merge of neither shape or more
+# than cap.
+fn _anuk_json_merges(arr, out, cap): i64 {
+    if ((arr == 0) || (bayan_json_v_is_arr(arr) == 0)) { return 0 - 1; }
+    var n = bayan_json_v_arr_len(arr);
+    if (n > cap) { return 0 - 1; }
+    var i = 0;
+    while (i < n) {
+        var e = bayan_json_v_arr_get(arr, i);
+        if (bayan_json_v_is_str(e) == 1) {
+            var s = bayan_json_v_str(e);
+            store64(out + i * 16, str_data(s));
+            store64(out + i * 16 + 8, str_len(s));
+        } elif ((bayan_json_v_is_arr(e) == 1) && (bayan_json_v_arr_len(e) == 2)) {
+            var a = bayan_json_v_arr_get(e, 0);
+            var b = bayan_json_v_arr_get(e, 1);
+            if ((bayan_json_v_is_str(a) == 0) || (bayan_json_v_is_str(b) == 0)) { return 0 - 1; }
+            var sa = bayan_json_v_str(a);
+            var sb = bayan_json_v_str(b);
+            var la = str_len(sa);
+            var lb = str_len(sb);
+            var buf = alloc(la + lb + 8);
+            if (buf == 0) { return 0 - 1; }
+            memcpy(buf, str_data(sa), la);
+            store8(buf + la, 32);
+            memcpy(buf + la + 1, str_data(sb), lb);
+            store64(out + i * 16, buf);
+            store64(out + i * 16 + 8, la + lb + 1);
+        } else {
+            return 0 - 1;
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+# Install a byte-level BPE tokenizer from HF tokenizers' tokenizer.json, through akshara's
+# gpt2_tok_load_partial, when it is the tokenizer akshara runs as gpt2_tok_encode_digits
+# (SmolLM2's): no normalizer; pre_tokenizer Sequence [Digits {individual_digits: true},
+# ByteLevel {add_prefix_space: false, use_regex: true}]; no post-processor (no BOS is
+# added); and a plain BPE model (_anuk_model_is_bpe). model.vocab must hold every id, the
+# added tokens too; a byte with no single-byte token is dropped when encoding, as HF drops
+# it. Returns the vocabulary size, or -1 the file cannot be read (or passes
+# ANUK_VOCAB_FILE_MAX) or is not a JSON object; -2 model.vocab is not an object of string ->
+# integer, or model.merges is not a list of merges akshara can take; -3 the ids are not
+# 0..n-1; -4 it has a normalizer; -5 another pre-tokenizer; -6 a post-processor; -7 a model
+# that is not plain BPE; -10 + r akshara refuses the table with code r. A refusal leaves any
+# installed tokenizer as it was.
+fn anuk_tok_json_load(path): i64 {
+    var lenbox = alloc(8);
+    var buf = file_read_whole_max(path, ANUK_VOCAB_FILE_MAX(), lenbox);
+    if (buf == 0) { return 0 - 1; }
+    var root = bayan_json_v_parse_buf(buf, load64(lenbox));
+    if ((root == 0) || (bayan_json_v_is_obj(root) == 0)) { return 0 - 1; }
+    if (_anuk_j_none(root, "normalizer") == 0) { return 0 - 4; }
+    if (_anuk_pretok_is_digits(bayan_json_v_obj_get_by_cstr(root, "pre_tokenizer")) == 0) { return 0 - 5; }
+    if (_anuk_j_none(root, "post_processor") == 0) { return 0 - 6; }
+    var model = bayan_json_v_obj_get_by_cstr(root, "model");
+    if (_anuk_model_is_bpe(model) == 0) { return 0 - 7; }
+    var vocab = bayan_json_v_obj_get_by_cstr(model, "vocab");
+    if (vocab == 0) { return 0 - 2; }
+    var nb = alloc(8);
+    var toks = _anuk_vocab_toks(vocab, nb);
+    if (toks == 0) { return load64(nb); }
+    var cap = GPT2_TOK_MAX_MERGES();
+    var merges = alloc(16 * cap);
+    var m = _anuk_json_merges(bayan_json_v_obj_get_by_cstr(model, "merges"), merges, cap);
+    if (m < 0) { return 0 - 2; }
+    var r = gpt2_tok_load_partial(toks, load64(nb), merges, m);
     if (r < 0) { return r - 10; }
     return r;
 }
@@ -89,6 +235,17 @@ fn anuk_text_encode(text, len, out): i64 {
     var scratch = alloc(sb);
     if (scratch == 0) { return 0 - 3; }
     return gpt2_tok_encode(text, len, out, scratch);
+}
+
+# anuk_text_encode with akshara's digit-splitting pre-tokenizer (gpt2_tok_encode_digits):
+# every numeric character is a piece of its own before GPT-2's pattern, as the tokenizer
+# anuk_tok_json_load installs splits. Same returns.
+fn anuk_text_encode_digits(text, len, out): i64 {
+    var sb = gpt2_tok_scratch_bytes(len);
+    if (sb < 0) { return 0 - 2; }
+    var scratch = alloc(sb);
+    if (scratch == 0) { return 0 - 3; }
+    return gpt2_tok_encode_digits(text, len, out, scratch);
 }
 
 var _anuk_emit_buf = 0;   # one token's bytes (GPT2_TOK_MAX_TOKLEN), then its id

@@ -47,6 +47,9 @@ fn usage(fd): i64 {
     _u(fd, "                                        greedy continuation of a text prompt (GPT-2's\n");
     _u(fd, "                                         tokenizer: vocab.json + merges.txt, default:\n");
     _u(fd, "                                         the model's directory)\n");
+    _u(fd, "  llama-text <model.{safetensors,gguf}> <prompt> [--n <count>] [--vocab <dir>] [--ids]\n");
+    _u(fd, "                                        greedy continuation through SmolLM2's tokenizer\n");
+    _u(fd, "                                         (tokenizer.json; digits split one by one)\n");
     _u(fd, "  (all Type-3 charter commands built)\n");
     return 0;
 }
@@ -647,18 +650,27 @@ fn _anuk_text_run(model, prompt, n_new, vdir, show_ids): i64 {
         params = anuk_gpt2_import(model, 12, 0, cfg);
     }
     if (params == 0) { _anuk_eput("gpt2-text: import failed (open / infer / pack)\n"); return 1; }
+    return _anuk_text_gen("gpt2-text: ", cfg, params, prompt, n_new, show_ids, 0);
+}
+
+# The generation both text commands share, once the tokenizer is installed and the model
+# imported: encode the prompt (digits = 1: with the digit-splitting pre-tokenizer), continue
+# it greedily, and report. tag prefixes every message ("gpt2-text: "). Returns the exit code.
+fn _anuk_text_gen(tag, cfg, params, prompt, n_new, show_ids, digits): i64 {
     if (ru_cfg_v(cfg) != gpt2_tok_vocab()) {
-        _anuk_eput("gpt2-text: the model's vocabulary is "); _anuk_eput_int(ru_cfg_v(cfg));
+        _anuk_eput(tag); _anuk_eput("the model's vocabulary is "); _anuk_eput_int(ru_cfg_v(cfg));
         _anuk_eput(" tokens, the tokenizer's "); _anuk_eput_int(gpt2_tok_vocab()); _anuk_eput("\n");
         return 1;
     }
     var plen = strlen(prompt);
-    if (plen < 1) { _anuk_eput("gpt2-text: the prompt is empty\n"); return 1; }
+    if (plen < 1) { _anuk_eput(tag); _anuk_eput("the prompt is empty\n"); return 1; }
     var ids = alloc(8 * plen + 8);
-    var np = anuk_text_encode(prompt, plen, ids);
-    if (np < 1) { _anuk_eput("gpt2-text: the prompt does not encode\n"); return 1; }
+    var np = 0;
+    if (digits == 1) { np = anuk_text_encode_digits(prompt, plen, ids); }
+    else { np = anuk_text_encode(prompt, plen, ids); }
+    if (np < 1) { _anuk_eput(tag); _anuk_eput("the prompt does not encode\n"); return 1; }
     if (np > ru_cfg_t(cfg)) {
-        _anuk_eput("gpt2-text: the prompt is "); _anuk_eput_int(np); _anuk_eput(" tokens; the context is ");
+        _anuk_eput(tag); _anuk_eput("the prompt is "); _anuk_eput_int(np); _anuk_eput(" tokens; the context is ");
         _anuk_eput_int(ru_cfg_t(cfg)); _anuk_eput("\n");
         return 1;
     }
@@ -670,10 +682,10 @@ fn _anuk_text_run(model, prompt, n_new, vdir, show_ids): i64 {
     var t1 = clock_now_ns();
     sys_write(1, "\n", 1);
     if (k < 0) {
-        _anuk_eput("gpt2-text: the decode refused (rupantara code "); _anuk_eput_int(k); _anuk_eput(")\n");
+        _anuk_eput(tag); _anuk_eput("the decode refused (rupantara code "); _anuk_eput_int(k); _anuk_eput(")\n");
         return 1;
     }
-    _anuk_eput("gpt2-text: "); _anuk_eput_int(np); _anuk_eput(" prompt tokens, ");
+    _anuk_eput(tag); _anuk_eput_int(np); _anuk_eput(" prompt tokens, ");
     _anuk_eput_int(k); _anuk_eput(" generated");
     if ((k > 0) && (load64(out + (k - 1) * 8) == eot)) { _anuk_eput(" (stopped at <|endoftext|>)"); }
     _anuk_eput(", ");
@@ -688,6 +700,34 @@ fn _anuk_text_run(model, prompt, n_new, vdir, show_ids): i64 {
         _anuk_eput("\n");
     }
     return 0;
+}
+
+# `llama-text <model> <prompt> [--n <count>] [--vocab <dir>] [--ids]` (1.8.x) — text in,
+# text out for a llama model with SmolLM2's tokenizer: tokenizer.json (from `vdir`, else
+# the model's directory) is installed through anuk_tok_json_load, which takes only the
+# byte-level BPE with the digit-splitting pre-tokenizer akshara runs; the model is imported
+# through either door at its own context (max_position_embeddings, or the GGUF's
+# context_length), and generation is gpt2-text's: greedy, stopping at <|endoftext|>.
+fn _anuk_llama_text_run(model, prompt, n_new, vdir, show_ids): i64 {
+    var dir = vdir;
+    if (dir == 0) { dir = _anuk_dirname(model); }
+    var tj = _anuk_join(dir, "tokenizer.json");
+    var vr = anuk_tok_json_load(tj);
+    if (vr < 0) {
+        _anuk_eput("llama-text: "); _anuk_eput(tj);
+        if (vr == 0 - 1) { _anuk_eput(" cannot be read as JSON"); }
+        elif (vr == 0 - 4) { _anuk_eput(" has a normalizer"); }
+        elif (vr == 0 - 5) { _anuk_eput(" has another pre-tokenizer"); }
+        elif (vr == 0 - 6) { _anuk_eput(" has a post-processor"); }
+        elif (vr == 0 - 7) { _anuk_eput("'s model is not a plain BPE"); }
+        else { _anuk_eput(" is refused (code "); _anuk_eput_int(vr); _anuk_eput(")"); }
+        _anuk_eput("; llama-text takes a byte-level BPE with SmolLM2's digit-splitting pre-tokenizer\n");
+        return 1;
+    }
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    var params = anuk_llama_import_any(model, 0, cfg);
+    if (params == 0) { _anuk_eput("llama-text: import failed\n"); return 1; }
+    return _anuk_text_gen("llama-text: ", cfg, params, prompt, n_new, show_ids, 1);
 }
 
 # 1 iff the command has at least `n` argv entries; otherwise prints `msg` to
@@ -866,9 +906,12 @@ fn main(): i64 {
         }
         return anuk_gpt2_tula(argv(2), argv(3), argv(4), sk_path);
     }
-    if (streq(cmd, "gpt2-text") == 1) {
-        var e2 = "anukulana: gpt2-text needs <model.{safetensors,gguf}> <prompt>";
-        if (argc() < 4) { _anuk_eput(e2); _anuk_eput(" [--n <count>] [--vocab <dir>] [--ids]\n"); return 1; }
+    if ((streq(cmd, "gpt2-text") == 1) || (streq(cmd, "llama-text") == 1)) {
+        if (argc() < 4) {
+            _anuk_eput("anukulana: "); _anuk_eput(cmd); _anuk_eput(" needs <model.{safetensors,gguf}> <prompt>");
+            _anuk_eput(" [--n <count>] [--vocab <dir>] [--ids]\n");
+            return 1;
+        }
         var tn = 20;
         var tv = 0;
         var tids = 0;
@@ -885,10 +928,12 @@ fn main(): i64 {
                 tids = 1;
                 ai = ai + 1;
             } else {
-                _anuk_eput("anukulana: gpt2-text: unknown option (only --n <count>, --vocab <dir>, --ids)\n");
+                _anuk_eput("anukulana: "); _anuk_eput(cmd);
+                _anuk_eput(": unknown option (only --n <count>, --vocab <dir>, --ids)\n");
                 return 2;
             }
         }
+        if (streq(cmd, "llama-text") == 1) { return _anuk_llama_text_run(argv(2), argv(3), tn, tv, tids); }
         return _anuk_text_run(argv(2), argv(3), tn, tv, tids);
     }
     _anuk_eput("anukulana: unknown command: "); _anuk_eput(cmd); _anuk_eput("\n\n");

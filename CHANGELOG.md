@@ -6,6 +6,87 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-15
+
+Text in, text out for llama (roadmap 1.8.x, bite 1.8.h): `llama-text`, through SmolLM2's own
+tokenizer, on akshara 1.3.3.
+
+### Added
+
+- **`llama-text <model.{safetensors,gguf}> <prompt> [--n <count>] [--vocab <dir>] [--ids]`**:
+  `gpt2-text` for a llama model with SmolLM2's tokenizer.
+  - **The tokenizer** is read from `tokenizer.json` (in `--vocab <dir>`, else beside the model)
+    by `anuk_tok_json_load`. It is installed only when it is the tokenizer akshara runs:
+    - no normalizer;
+    - the pre-tokenizer `Sequence [Digits {individual_digits: true}, ByteLevel
+      {add_prefix_space: false, use_regex: true}]`;
+    - no post-processor, so no BOS;
+    - a plain BPE: no `unk_token`, byte fallback, dropout, subword prefix or word suffix, and
+      merges not ignored.
+
+    Anything else is refused, naming what differs: TinyLlama's tokenizer reads "has a
+    normalizer".
+  - **The model** is imported through either door at its own context (8,192 for SmolLM2).
+    Generation is `gpt2-text`'s: greedy through the KV-cache decode, stopping at
+    `<|endoftext|>`.
+  - **Cost on SmolLM2-135M:** 1.47 GB max RSS, nearly all of it the f64 params (the
+    8,192-position KV cache is mapped but touched only where written); about 64 ms per token
+    on this host (one run, prompt and generated tokens averaged).
+- **`anuk_tok_json_load(path)`** and **`anuk_text_encode_digits(text, len, out)`** in
+  `src/text.cyr` (`docs/api.md`).
+- **`make llama-text`**, and a step for it in the realweights `llama` job, which now also
+  checks `tokenizer.json`'s sha256. `tests/oracle/text_gate.sh` takes the command as an
+  optional fourth argument.
+
+### Changed
+
+- **akshara 1.3.2 → 1.3.3** (`[deps.akshara]`, `cyrius.lock` re-pinned from scratch: only
+  akshara's commit and its vendored bundle's hash move): `gpt2_tok_load_partial` and
+  `gpt2_tok_encode_digits`
+  ([the request](docs/development/issues/2026-12-15-akshara-smollm2-tokenizer.md)).
+  SmolLM2's vocabulary has no single-byte token for 21 bytes; encode drops them, as HF does.
+- **`gpt2-text` and `llama-text` share one generation routine** (`_anuk_text_gen`).
+  `gpt2-text`'s output and its HF gate are unchanged (4/4).
+- **`anuk_vocab_load` reads `vocab.json`** through `_anuk_vocab_toks`, which it shares with
+  `anuk_tok_json_load`. Its returns are unchanged.
+
+### Tests
+
+- **`tests/fixtures/llama_text_v1.tsv`** (`tests/oracle/gen_llama_text_fixture.py`): HF
+  transformers' greedy SmolLM2-135M continuations of six prompts, 20 tokens each.
+  - **The two HF runs agree:** float32 and float64 throughout give the same id at every step.
+    The smallest top-2 margin is 0.0183.
+  - **`llama-text` reproduces all six id for id**, through the safetensors door and the GGUF
+    door.
+  - **The prompt ids come from HF tokenizers on `tokenizer.json`, not from transformers.**
+    transformers 5.27.1's `AutoTokenizer` loads SmolLM2's tokenizer as a `GPT2Tokenizer` with
+    a bare ByteLevel pre-tokenizer, silently dropping the `Digits` step. Its ids differed on 5
+    of 5 probe prompts where spaces meet digits. The generator asserts the difference still
+    exists.
+  - **SmolLM2 learned no merge that touches a digit**, so the split rarely changes the ids:
+    it changes none in the first five prompts. The sixth, an indented numbered list, is
+    there because it does: a `llama-text` that skips the split fails it (5/6).
+- **`text.tcyr` (+20, 59)**: `anuk_tok_json_load` on a small SmolLM2-shaped `tokenizer.json`.
+  - **What it checks:**
+    - it installs, and encodes with and without the digit split (`" 4"` merges only
+      without it);
+    - merges given as pairs install the same table;
+    - a vocabulary missing é's two bytes drops them, and "heéllo" still merges to one token;
+    - fourteen variants are refused, each with its code.
+  - **Mutants:** accepting any pre-tokenizer, ignoring `byte_fallback`, and joining a pair
+    merge wrongly each fail.
+- **888 tests** pass on x86_64 and under qemu-aarch64 at the published akshara 1.3.3 tag; lint,
+  fmt, vet and doc pass.
+- **GPT-2 unchanged:** the 14 real-checkpoint outputs (`gpt2-lora`, `gpt2-qlora`, `gpt2-tula`,
+  `gpt2-text` and the three `gpt2-qgguf` runs among them) are identical to 1.8.1's.
+  - **The files `gpt2-tula` and `convert` write**, by 1.8.1 and 1.8.2 to the same paths, differ
+    only in the `anukulana.version` they record, and in what follows from it: the signature, and
+    the adapter's record of its checkpoint's sha256.
+- **SmolLM2's real-weights targets pass at the cut:** `llama-fidelity`, `llama-cross`,
+  `llama-adapt`, `llama-persist`, `llama-text` and `llama-qgguf` (all ten files with 0 params
+  differing from ggml's dequantization). TinyLlama's were not re-run; the llama import code is
+  unchanged since 1.8.1.
+
 ## [1.8.1] - 2026-12-15
 
 Quantized llama GGUF, LoRA / QLoRA over llama, and llama persistence (roadmap 1.8.x, bites 1.8.e

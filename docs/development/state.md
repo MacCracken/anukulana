@@ -1,9 +1,22 @@
 # anukulana — Current State
 
-> **Last refresh**: 2026-12-15 (1.8.1) | **Cadence**: every release.
+> **Last refresh**: 2026-12-15 (1.8.2) | **Cadence**: every release.
 > `CLAUDE.md` is preferences/process; this file is volatile state.
 
 ## Version
+
+**1.8.2 — 2026-12-15 (text in, text out for llama).**
+- **What changed:** `llama-text` (`src/text.cyr`, `src/main.cyr`): SmolLM2's `tokenizer.json`,
+  checked to be the byte-level BPE with the digit-splitting pre-tokenizer akshara runs
+  (`anuk_tok_json_load`, refusing any other shape and naming what differs), then `gpt2-text`'s
+  greedy generation. akshara 1.3.2 → 1.3.3 for `gpt2_tok_encode_digits` and
+  `gpt2_tok_load_partial`.
+- **Proven:** HF transformers' greedy SmolLM2-135M continuations of six prompts
+  (`tests/fixtures/llama_text_v1.tsv`), id for id, through both doors. The prompt ids come from HF
+  tokenizers on `tokenizer.json`: transformers 5.27.1's `AutoTokenizer` drops SmolLM2's `Digits`
+  step.
+- **Same results for GPT-2:** `gpt2-text`'s gate 4/4; the GPT-2 commands below re-run at the cut.
+- **Suite:** **888** on x86_64 and under qemu-aarch64 (+20, all in the `text` suite).
 
 **1.8.1 — 2026-12-15 (quantized llama GGUF, LoRA / QLoRA over llama, llama persistence).**
 - **What changed:** `llama-qgguf`, `llama-lora`, `llama-qlora`, `llama-load`, and `convert` for a
@@ -221,14 +234,15 @@ CHANGELOG.
   and runs short windows on its variable-length `ru_model_fwd_n`, so nothing is
   repacked per run length.
 - **rosnet 1.4.1 / sigil 3.13.15** — consumed (tensors / Ed25519).
-- **akshara 1.3.2** — wired since 1.6.2 (its GPT-2 profile, `dist/akshara-gpt2.cyr`) for
-  `gpt2-text`. The oracle still uses integer token patterns.
+- **akshara 1.3.3** — wired since 1.6.2 (its GPT-2 profile, `dist/akshara-gpt2.cyr`) for
+  `gpt2-text`; 1.3.3 (since 1.8.2) adds SmolLM2's tokenizer for `llama-text`. The logits
+  oracles still use integer token patterns.
 
 ## Next
 
 1.8.0 imports the llama architecture through both doors; 1.8.1 adds quantized llama GGUF, LoRA /
-QLoRA over llama, and persistence. Left in **1.8.x**: text through SmolLM2's tokenizer (bite 1.8.h;
-the plan is in `roadmap.md`). Left in **1.7.x**: be
+QLoRA over llama, and persistence; 1.8.2 adds text through SmolLM2's tokenizer, which closes the
+planned 1.8.x bites. Left in **1.7.x**: be
 rupantara's 1.0 consumer gate on its `1.0.0-rc.N` tags (its 0.8.x). anukulana's own 1.x.x work is
 unblocked too: the
 bit-identical `lora_adam` hoist and duplicate-name detection in safetensors headers. Packed 4-bit

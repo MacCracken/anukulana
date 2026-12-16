@@ -11,6 +11,8 @@
 #   make tinyllama-fidelity — the same on TinyLlama-1.1B (~/models/tinyllama-1.1b; ~13 GB RAM)
 #   make llama-adapt / tinyllama-adapt — llama-lora + llama-qlora (TinyLlama's QLoRA ~19 GB RAM)
 #   make llama-persist — convert SmolLM2 (both doors, Q8_0 packed) to tula + llama-load each
+#   make llama-text — llama-text vs HF's greedy SmolLM2, id for id, both doors (tokenizer.json
+#                    beside the model; model.gguf from tests/oracle/gen_llama_gguf.sh)
 #   make llama-qgguf — quantized llama GGUF == ggml's dequantization, + drift (needs the files
 #                    tests/oracle/gen_llama_quants.sh --oracle writes; LLAMA_QWORK = its work dir)
 #   make llama-cross / tinyllama-cross — the GGUF door + both doors bit-identical (needs
@@ -102,6 +104,15 @@ llama-persist: build
 	./build/anukulana llama-load build/llama-gg.tula
 	@if [ -f $(LLAMA_Q8) ]; then ./build/anukulana convert $(LLAMA_Q8) build/llama-q8.tula && \
 	  ./build/anukulana llama-load build/llama-q8.tula; fi
+
+# Text in, text out on llama (1.8.x): llama-text through SmolLM2's tokenizer.json must reproduce
+# HF transformers' greedy continuations of tests/fixtures/llama_text_v1.tsv, id for id, through
+# the safetensors door and the GGUF door.
+LLAMA_TEXT_FIXTURE ?= tests/fixtures/llama_text_v1.tsv
+.PHONY: llama-text
+llama-text: build
+	tests/oracle/text_gate.sh build/anukulana $(LLAMA_MODEL) $(LLAMA_TEXT_FIXTURE) llama-text
+	tests/oracle/text_gate.sh build/anukulana $(LLAMA_GGUF) $(LLAMA_TEXT_FIXTURE) llama-text
 
 # The same three on TinyLlama-1.1B (1.8.x): the untied head at scale, 22 layers, GQA 32/4.
 # Needs ~/models/tinyllama-1.1b (4.4 GB) and about 10 GB of free memory (f64 params, 8.8 GB).

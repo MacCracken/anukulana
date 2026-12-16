@@ -1,5 +1,6 @@
 # tests/tcyr/text.tcyr — text in, text out (src/text.cyr): reading HF's vocab.json and
-# merges.txt into akshara's GPT-2 tokenizer, and the greedy KV-cache continuation.
+# merges.txt, or a SmolLM2-shaped tokenizer.json, into akshara's GPT-2 tokenizer, and the
+# greedy KV-cache continuation.
 # Self-contained: a small GPT-2-shaped vocabulary is written to /tmp, and the greedy loop
 # runs on a small random model against a full recompute at every step. The real
 # checkpoint's gate is tests/oracle/text_gate.sh (HF transformers' greedy, id for id).
@@ -287,10 +288,225 @@ fn test_greedy(): i64 {
     return 0;
 }
 
+# ---- tokenizer.json in SmolLM2's shape --------------------------------------------------
+# The small vocabulary above plus " 4" (so the digit split shows), as HF tokenizers' JSON:
+# ids 0-255 are the bytes in GPT-2's order, then "he" ... " world", " 4" and
+# "<|endoftext|>": 267 tokens and ten merges. Variant v changes one thing:
+#  1 a normalizer             2 a plain ByteLevel pre-tokenizer   3 Digits not individual
+#  4 ByteLevel's prefix space 5 a post-processor                  6 byte fallback
+#  7 an unk_token             8 a WordPiece model                 9 merges ignored
+# 10 merges as [left, right] pairs                  11 bytes 0xC3 and 0xA9 (é's) left out
+# 12 a merge of no tokens    13 an id given twice                14 merges not a list
+# 15 the two pre-tokenizers in the other order                   16 no model
+
+fn tj_token(k): i64 {
+    if (k == 265) { return " 4"; }
+    if (k == 266) { return "<|endoftext|>"; }
+    return tv_token(k);
+}
+
+# Append raw[0, len) as a JSON string in the stand-ins.
+fn tj_jstr(raw, len): i64 {
+    tv_put("\"");
+    var i = 0;
+    while (i < len) { tv_json_cp(_g2_b2u(load8(raw + i))); i = i + 1; }
+    tv_put("\"");
+    return 0;
+}
+
+fn tj_tf(b): i64 {
+    if (b == 1) { return tv_put("true"); }
+    return tv_put("false");
+}
+
+# HF's Digits pre-tokenizer (individual = 1 or 0).
+fn tj_dg(individual): i64 {
+    tv_put("{\"type\": \"Digits\", \"individual_digits\": ");
+    tj_tf(individual);
+    return tv_put("}");
+}
+
+# HF's ByteLevel pre-tokenizer (prefix = add_prefix_space).
+fn tj_bl(prefix): i64 {
+    tv_put("{\"type\": \"ByteLevel\", \"add_prefix_space\": ");
+    tj_tf(prefix);
+    return tv_put(", \"trim_offsets\": true, \"use_regex\": true}");
+}
+
+# Append merge "a b", as a string or (v = 10) a pair.
+fn tj_merge(a, b, v): i64 {
+    if (v == 10) {
+        tv_put("[");
+        tj_jstr(a, strlen(a));
+        tv_put(", ");
+        tj_jstr(b, strlen(b));
+        return tv_put("]");
+    }
+    tv_put("\"");
+    var i = 0;
+    while (load8(a + i) != 0) { tv_json_cp(_g2_b2u(load8(a + i))); i = i + 1; }
+    tv_put(" ");
+    i = 0;
+    while (load8(b + i) != 0) { tv_json_cp(_g2_b2u(load8(b + i))); i = i + 1; }
+    return tv_put("\"");
+}
+
+fn tj_write(path, v): i64 {
+    tv_len = 0;
+    tv_put("{\"version\": \"1.0\", \"added_tokens\": [], \"normalizer\": ");
+    if (v == 1) { tv_put("{\"type\": \"NFC\"}"); } else { tv_put("null"); }
+    tv_put(", \"pre_tokenizer\": ");
+    if (v == 2) {
+        tj_bl(0);
+    } else {
+        tv_put("{\"type\": \"Sequence\", \"pretokenizers\": [");
+        if (v == 15) {
+            tj_bl(0); tv_put(", "); tj_dg(1);
+        } else {
+            if (v == 3) { tj_dg(0); } else { tj_dg(1); }
+            tv_put(", ");
+            if (v == 4) { tj_bl(1); } else { tj_bl(0); }
+        }
+        tv_put("]}");
+    }
+    tv_put(", \"post_processor\": ");
+    if (v == 5) { tj_bl(0); } else { tv_put("null"); }
+    tv_put(", \"decoder\": ");
+    tj_bl(1);   # not checked: the ids do not depend on it
+    if (v == 16) { tv_put("}"); return file_write_all(path, tv_buf, tv_len); }
+    tv_put(", \"model\": {\"type\": ");
+    if (v == 8) { tv_put("\"WordPiece\""); } else { tv_put("\"BPE\""); }
+    tv_put(", \"dropout\": null, \"unk_token\": ");
+    if (v == 7) { tv_put("\"<unk>\""); } else { tv_put("null"); }
+    tv_put(", \"continuing_subword_prefix\": null, \"end_of_word_suffix\": null, \"fuse_unk\": false");
+    tv_put(", \"byte_fallback\": ");
+    if (v == 6) { tj_tf(1); } else { tj_tf(0); }
+    tv_put(", \"ignore_merges\": ");
+    if (v == 9) { tj_tf(1); } else { tj_tf(0); }
+    tv_put(", \"vocab\": {");
+    var id = 0;
+    var k = 0;
+    while (k < 267) {
+        var raw = tj_token(k);
+        var len = 1;
+        if (k >= 256) { len = strlen(raw); }
+        if ((v == 11) && (k < 256) && ((load8(raw) == 0xC3) || (load8(raw) == 0xA9))) { k = k + 1; continue; }
+        if (id > 0) { tv_put(", "); }
+        tj_jstr(raw, len);
+        tv_put(": ");
+        if ((v == 13) && (k == 266)) { tv_put("0"); } else { tv_put(tv_itoa(id)); }
+        id = id + 1;
+        k = k + 1;
+    }
+    tv_put("}, \"merges\": ");
+    if (v == 14) {
+        tv_put("\"h e\"");
+    } else {
+        tv_put("[");
+        tj_merge("h", "e", v); tv_put(", "); tj_merge("l", "l", v); tv_put(", ");
+        tj_merge("he", "ll", v); tv_put(", "); tj_merge("hell", "o", v); tv_put(", ");
+        tj_merge(" ", "w", v); tv_put(", "); tj_merge("o", "r", v); tv_put(", ");
+        tj_merge(" w", "or", v); tv_put(", "); tj_merge(" wor", "l", v); tv_put(", ");
+        tj_merge(" worl", "d", v); tv_put(", "); tj_merge(" ", "4", v);
+        if (v == 12) { tv_put(", "); tj_merge("zz", "q", v); }
+        tv_put("]");
+    }
+    tv_put("}}");
+    return file_write_all(path, tv_buf, tv_len);
+}
+
+# 1 when ids[0, n) are the n values w0.. (unused trailing ones -1).
+fn tj_ids(ids, n, w0, w1, w2, w3, w4): i64 {
+    var w = alloc(40);
+    store64(w, w0); store64(w + 8, w1); store64(w + 16, w2); store64(w + 24, w3); store64(w + 32, w4);
+    var i = 0;
+    while (i < n) { if (load64(ids + i * 8) != load64(w + i * 8)) { return 0; } i = i + 1; }
+    return 1;
+}
+
+# anuk_tok_json_load: SmolLM2's tokenizer.json shape installs, encodes with the digit split,
+# drops a byte the vocabulary lacks; every other shape is refused and keeps the table.
+fn test_tok_json_load(): i64 {
+    tv_buf = alloc(65536);
+    sys_mkdir("/tmp/anuk_text", 448);
+    var p = "/tmp/anuk_text/tokenizer.json";
+    assert_eq(tj_write(p, 0) > 0, 1, "tokenizer.json written");
+    assert_eq(anuk_tok_json_load(p), 267, "SmolLM2's shape installs 267 tokens");
+    assert_eq(gpt2_tok_nmerges(), 10, "and ten merges");
+    assert_eq(gpt2_tok_id("<|endoftext|>", 13), 266, "<|endoftext|> by its bytes");
+    var ids = alloc(8 * 64);
+    var n = anuk_text_encode_digits("hello 42 world", 14, ids);
+    assert_eq(n, 5, "with the digit split: hello, ' ', 4, 2, ' world'");
+    assert_eq(tj_ids(ids, n, 259, 255, 19, 17, 264), 1, "the split's ids");
+    n = anuk_text_encode("hello 42 world", 14, ids);
+    assert_eq(n, 4, "without it ' 4' merges: hello, ' 4', 2, ' world'");
+    assert_eq(tj_ids(ids, n, 259, 265, 17, 264, 0), 1, "the unsplit ids");
+
+    # refusals; each leaves the installed table as it was
+    assert_eq(anuk_tok_json_load("/tmp/anuk_text/none.json"), 0 - 1, "no file");
+    tv_file("/tmp/anuk_text/bad.json", "[1]");
+    assert_eq(anuk_tok_json_load("/tmp/anuk_text/bad.json"), 0 - 1, "not an object");
+    var want = alloc(17 * 8);
+    store64(want + 1 * 8, 0 - 4);
+    store64(want + 2 * 8, 0 - 5);
+    store64(want + 3 * 8, 0 - 5);
+    store64(want + 4 * 8, 0 - 5);
+    store64(want + 5 * 8, 0 - 6);
+    store64(want + 6 * 8, 0 - 7);
+    store64(want + 7 * 8, 0 - 7);
+    store64(want + 8 * 8, 0 - 7);
+    store64(want + 9 * 8, 0 - 7);
+    store64(want + 12 * 8, 0 - 15);
+    store64(want + 13 * 8, 0 - 3);
+    store64(want + 14 * 8, 0 - 2);
+    store64(want + 15 * 8, 0 - 5);
+    store64(want + 16 * 8, 0 - 7);
+    var v = 1;
+    var bad = 0;
+    var nref = 0;
+    while (v <= 16) {
+        if ((v != 10) && (v != 11)) {
+            tj_write("/tmp/anuk_text/bad.json", v);
+            var r = anuk_tok_json_load("/tmp/anuk_text/bad.json");
+            if (r != load64(want + v * 8)) { bad = bad + 1; }
+            nref = nref + 1;
+        }
+        v = v + 1;
+    }
+    assert_eq(nref, 14, "fourteen variants");
+    assert_eq(bad, 0, "each refused with its code (-4 normalizer ... -7 model, -15 akshara's merge refusal)");
+    assert_eq(gpt2_tok_vocab(), 267, "the refusals kept the installed table");
+
+    # merges as [left, right] pairs install the same table
+    tj_write(p, 10);
+    assert_eq(anuk_tok_json_load(p), 267, "pair merges install");
+    n = anuk_text_encode_digits("hello 42 world", 14, ids);
+    assert_eq(tj_ids(ids, n, 259, 255, 19, 17, 264) + n, 6, "and encode the same");
+
+    # a byte with no token is dropped before the merges, as HF drops it: within a piece the
+    # bytes on either side become neighbours and merge
+    tj_write(p, 11);
+    assert_eq(anuk_tok_json_load(p), 265, "a vocabulary without é's two bytes installs (265 tokens)");
+    var one = alloc(8);
+    store8(one, 0xC3);
+    assert_eq(gpt2_tok_id(one, 1), 0 - 1, "byte 0xC3 has no id");
+    var txt = alloc(16);
+    memcpy(txt, "he", 2);
+    store8(txt + 2, 0xC3);
+    store8(txt + 3, 0xA9);
+    memcpy(txt + 4, "llo", 3);
+    n = anuk_text_encode_digits(txt, 7, ids);
+    assert_eq(n, 1, "heéllo, one letter piece, drops é and merges to one token");
+    assert_eq(load64(ids), 257, "hello (its id two lower: é's two byte slots are gone)");
+    assert_eq(anuk_text_encode_digits(txt + 2, 2, ids), 0, "é alone encodes to nothing");
+    return 0;
+}
+
 fn main(): i64 {
     alloc_init();
     test_merge_lines();
     test_vocab_load();
+    test_tok_json_load();
     test_greedy();
     return assert_summary();
 }

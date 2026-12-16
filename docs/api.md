@@ -30,6 +30,7 @@
 | `llama-lora <model.{safetensors,gguf}>` *(1.8.1)* | `gpt2-lora` for llama (either door, by magic; context 8): the head adapter over the frozen import, on the tied or untied head. First gate: the frozen features × head equal rupantara's `ru_model_fwd_n` logits bit for bit; then gpt2-lora's (no-op start, loss descends, 8/8, base checksum unchanged) |
 | `llama-qlora <model.{safetensors,gguf}>` *(1.8.1)* | `gpt2-qlora` for llama: the whole packed base NF4-quantized (tula's codec + double-quantized scales), the same head adapter over the 4-bit base; the same first gate on the f64 base, then gpt2-qlora's (NaN-free, loss descends, 8/8, NF4 codes unchanged) |
 | `llama-qgguf <reference> <quantized.gguf> [--fixture <fixture.bin>]` *(1.8.1)* | a **llama.cpp-quantized llama** against the unquantized import of the same checkpoint (HF safetensors with its `config.json`, or an F32 / F16 GGUF): `gpt2-qgguf`'s gates and report for llama (same 24-slot descriptor, a block-typed tensor, NaN-free, batch == decode bit-identical, relative RMS weight error < 1). With ggml's own F32 dequantization as the reference (`tests/oracle/gen_llama_quants.sh --oracle`) the params differing are 0; `make llama-qgguf` requires that for all ten types |
+| `llama-text <model.{safetensors,gguf}> <prompt> [--n <count>] [--vocab <dir>] [--ids]` *(1.8.2)* | **text in, text out for llama**, through SmolLM2's tokenizer: `tokenizer.json` (in `--vocab <dir>`, else beside the model) installed by `anuk_tok_json_load`, which takes only a byte-level BPE with SmolLM2's digit-splitting pre-tokenizer and refuses anything else, naming what differs; the model imported through either door at its own context; then `gpt2-text`'s greedy generation and output, `--ids` included. `make llama-text` requires HF transformers' greedy continuations of `tests/fixtures/llama_text_v1.tsv`'s prompts, id for id, through both doors |
 | `llama-oracle <model.safetensors> <fixture.bin> [--f64]` *(1.8.0)* | the llama **HF-fidelity gate**: per-position argmax equal to HF's exactly, and the last row's maxrel ≤ 1e-4 against a fixture of HF in float32 (`tests/fixtures/llama_oracle_v1.bin`), or ≤ 1e-11 with `--f64` against HF in float64 throughout (`tests/fixtures/llama_oracle_f64_v1.bin`). `make llama-fidelity` runs both and `llama` on SmolLM2-135M |
 | `gpt2-qgguf <reference> <quantized.gguf>` *(1.6.0)* | a **llama.cpp-quantized GPT-2** (Q4_0 / Q4_1 / Q5_0 / Q5_1 / Q8_0; *(1.6.1)* the K-quants, e.g. `Q4_K_M`) against the unquantized import of the same checkpoint (HF safetensors, heads from a `config.json` beside it, or an F32 / F16 GGUF). Gates: same config, at least one block-typed tensor, NaN-free, batch == decode bit-identical, weights closer to the reference than zero is (relative RMS error < 1). Reported: the tensor types, the params that differ bit for bit *(1.6.1)*, the weight error (max, relative RMS), the logit drift and the argmax agreement over 8 positions. *(1.6.1)* `--fixture <fixture.bin>` adds the agreement with HF's argmax over the HF-oracle fixture's positions (48 for `tests/fixtures/gpt2_oracle_v1.bin`), for the file and for the reference |
 
@@ -189,15 +190,25 @@ for GPT-2 small (~500 MB) at sigil's current SHA-512 speed.
 
 ### Text — `src/text.cyr` (added 1.6.2)
 Tokenizing is akshara's: anukulana consumes its pretrained-GPT-2 profile
-(`dist/akshara-gpt2.cyr`, akshara 1.3.2; its `gpt2_tok_*` calls).
+(`dist/akshara-gpt2.cyr`, akshara 1.3.3; its `gpt2_tok_*` calls).
 `anuk_vocab_load(vocab_path, merges_path)` → vocabulary size | -1 (vocab.json unreadable
 or over `ANUK_VOCAB_FILE_MAX()`, 64 MiB) | -2 (not a JSON object of string → integer) |
 -3 (ids not 0..n-1, each once) | -4 (merges.txt unreadable, or more lines than akshara
 takes) | -10 + r (akshara's `gpt2_tok_load` refused with r, so -11..-17). merges.txt's
 `#version` first line, empty lines and `\r\n` endings are handled. A refusal leaves the
 installed tokenizer as it was.
+*(1.8.2)* `anuk_tok_json_load(path)` → vocabulary size | -1 (unreadable, over 64 MiB, or
+not a JSON object) | -2 (`model.vocab` not an object of string → integer, or `model.merges` not
+a list of `"left right"` strings or `[left, right]` pairs) | -3 (ids not 0..n-1, each once) |
+-4 (a normalizer) | -5 (a pre-tokenizer other than `Sequence [Digits {individual_digits: true},
+ByteLevel {add_prefix_space: false, use_regex: true}]`) | -6 (a post-processor) | -7 (a model
+that is not a plain BPE) | -10 + r (akshara's `gpt2_tok_load_partial` refused with r): HF
+tokenizers' `tokenizer.json` in SmolLM2's shape, installed with every id in `model.vocab`; a
+byte with no single-byte token is dropped when encoding, as HF drops it. A refusal leaves the
+installed tokenizer as it was.
 `anuk_text_encode(text, len, out)` → ids written | akshara's encode error | -3 (no
-scratch). `anuk_gpt2_tok_check()` → 0 | -1: the installed tokenizer gives GPT-2's known
+scratch). *(1.8.2)* `anuk_text_encode_digits(text, len, out)`: the same through akshara's
+`gpt2_tok_encode_digits`, every numeric character a piece of its own first. `anuk_gpt2_tok_check()` → 0 | -1: the installed tokenizer gives GPT-2's known
 ids. `anuk_greedy(cfg, params, ids, n_prompt, n_new, eot, out, emit)` → ids generated |
 `RU_ERR_*` — feeds the prompt through `ru_model_fwd_row_s`, then takes the argmax of the
 last logits up to `n_new` times, stopping after `eot` (-1 for none) or when the next

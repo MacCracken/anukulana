@@ -129,6 +129,7 @@ jobs:
       LLAMA_REV: 93efa2f097d58c2a74874c7e644dbc9b0cee75a2      # main as of 2026-12-15
       LLAMA_SHA256: 80521b40281d6ce74e35c9282c22539e75aa0ac8578892b2a59955ef78d55da1
       LLAMA_CONFIG_SHA256: 1d556eab73b69c7f11f64c557a2f9c6f440bd4c6b89bb2584a6b498c92603843
+      LLAMA_TOKENIZER_SHA256: 9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c
       LLAMA_MODEL: ${{ github.workspace }}/models/smollm2-135m/model.safetensors
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -180,13 +181,15 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Fetch the tokenizer files the converter reads (pinned revision)
+      - name: Fetch the tokenizer files the converter and llama-text read (pinned revision)
         run: |
           set -e
           dir="$(dirname "$LLAMA_MODEL")"
           for f in tokenizer.json tokenizer_config.json special_tokens_map.json vocab.json merges.txt; do
             curl -sSfL --retry 3 -o "$dir/$f" "https://huggingface.co/$LLAMA_REPO/resolve/$LLAMA_REV/$f"
           done
+          # llama-text reads tokenizer.json too
+          echo "$LLAMA_TOKENIZER_SHA256  $dir/tokenizer.json" | sha256sum -c -
 
       - name: Cache the llama.cpp tarball tree and its llama-quantize build
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -207,6 +210,11 @@ jobs:
 
       - name: llama GGUF door + cross gate (safetensors == GGUF, bit for bit)
         run: make llama-cross LLAMA_MODEL="$LLAMA_MODEL"
+
+      # 1.8.h: text in, text out through SmolLM2's tokenizer.json (akshara 1.3.3's digit split),
+      # HF's greedy continuations id for id, through both doors
+      - name: llama text in, text out (HF transformers' greedy SmolLM2, id for id)
+        run: make llama-text LLAMA_MODEL="$LLAMA_MODEL"
 
       # 1.8.e: quantized llama GGUF. llama.cpp's llama-quantize writes the five legacy types and
       # the five K-quant mixes, and (--oracle) ggml's own F32 dequantization of each; every
