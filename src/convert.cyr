@@ -110,12 +110,93 @@ fn _cv_gg_q8_pack(r, e, codes, scales, d0, d1, tr): i64 {
     return 0;
 }
 
+# A Q4_0 (uns = 0) or Q4_1 (uns = 1) GGUF tensor e kept PACKED: its codes into `codes`
+# (zeroed, tula_int4_bytes(n) bytes) as INT4 (Q4_0's q - 8, the nibble q XOR 8) or UINT4
+# (Q4_1's q) in HF's element order and tula's layout (element f in byte f / 2, the low
+# nibble when f is even), its f16 block scales into `scales` and, for Q4_1, its f16 block
+# minimums into `mins`, as the GGUF stores them. The sidecars take _cv_gg_q8_pack's shapes
+# and indexing (tr = 1: blocks down HF dim 0; tr = 0 and vectors: ggml's order). A ggml
+# block holds element k of its 32 in byte k mod 16 of its codes, the low nibble for k < 16;
+# a block is 2 bytes of d, for Q4_1 2 of m, then 16 of codes.
+fn _cv_gg_q4_pack(r, e, codes, scales, mins, d0, d1, tr, uns): i64 {
+    var p = gg_entry_data(r, e);
+    var bsz = 18;
+    var qo = 2;
+    if (uns == 1) { bsz = 20; qo = 4; }
+    var nb = gg_entry_nelems(e) / 32;
+    var bpr = nb;                                    # blocks per ggml row
+    if (d1 != 0) {
+        bpr = d1 / 32;
+        if (tr == 1) { bpr = d0 / 32; }
+    }
+    var b = 0;
+    while (b < nb) {
+        var blk = p + b * bsz;
+        var o = b / bpr;                             # ggml row
+        var c = b % bpr;                             # block within it
+        var si = b;
+        if ((d1 != 0) && (tr == 1)) { si = c * d1 + o; }
+        memcpy(scales + si * 2, blk, 2);
+        if (uns == 1) { memcpy(mins + si * 2, blk + 2, 2); }
+        var k = 0;
+        while (k < 32) {
+            var f = b * 32 + k;
+            if ((d1 != 0) && (tr == 1)) { f = (c * 32 + k) * d1 + o; }
+            _cv_nib_set(codes, f, _cv_q4_nib(blk + qo, k, uns));
+            k = k + 1;
+        }
+        b = b + 1;
+    }
+    return 0;
+}
+
+# Code k (0..31) of a Q4_0 (uns = 0) or Q4_1 block whose 16 code bytes start at qs, as tula
+# stores it: Q4_0's q - 8 as an INT4 nibble (q XOR 8), Q4_1's q as is. Element k is in
+# byte k mod 16, the low nibble for k < 16.
+fn _cv_q4_nib(qs, k, uns): i64 {
+    var q = load8(qs + (k & 15));
+    if (k >= 16) { q = q >> 4; }
+    q = q & 15;
+    if (uns == 0) { q = q ^ 8; }
+    return q;
+}
+
+# Set element f's nibble (0..15) of a zeroed packed 4-bit buffer: byte f / 2, the low
+# nibble when f is even.
+fn _cv_nib_set(codes, f, v): i64 {
+    var x = v;
+    if ((f & 1) == 1) { x = v << 4; }
+    store8(codes + (f >> 1), load8(codes + (f >> 1)) | x);
+    return 0;
+}
+
 # `name` + ".scale", the sidecar name of a packed tensor (a fresh string)
 fn _cv_scale_name(name): i64 {
     var n = strlen(name);
     var s = alloc(n + 8);
     memcpy(s, name, n);
     memcpy(s + n, ".scale", 7);
+    return s;
+}
+
+# The ggml block types convert keeps packed, as a mask (bit = ggml type): Q8_0 (1.6.1), Q4_0
+# and Q4_1. The rest are written as exact F32.
+fn anuk_packed_types(): i64 { return (1 << GG_T_Q8_0()) | (1 << GG_T_Q4_0()) | (1 << GG_T_Q4_1()); }
+
+# The shape of a packed tensor's sidecars: [d0 / 32] for a vector, [d0 / 32, d1] when the
+# blocks run down HF dim 0 (tr = 1), else [d0, d1 / 32] (_anuk_q8_sidecar's rule).
+fn _cv_side_shape(d0, d1, tr): i64 {
+    if (d1 == 0) { return _nfs_shp1(d0 / 32); }
+    if (tr == 1) { return _nfs_shp2(d0 / 32, d1); }
+    return _nfs_shp2(d0, d1 / 32);
+}
+
+# `name` + ".min", a packed Q4_1 tensor's minimum sidecar (a fresh string)
+fn _cv_min_name(name): i64 {
+    var n = strlen(name);
+    var s = alloc(n + 8);
+    memcpy(s, name, n);
+    memcpy(s + n, ".min", 5);
     return s;
 }
 
@@ -215,7 +296,7 @@ fn _cv_finish_l(b, cfg, src_path, out_path, sk, layout): i64 {
 
 # a builder sized for the GPT-2 tensor set plus cfg, the metadata and names tables
 # (1.6.1: room for a .scale sidecar beside every tensor)
-fn _cv_builder(cfg): i64 { return tula_builder_new_cap(2 * (4 + 12 * ru_cfg_nl(cfg)) + 4); }
+fn _cv_builder(cfg): i64 { return tula_builder_new_cap(3 * (4 + 12 * ru_cfg_nl(cfg)) + 4); }
 
 # ---- the safetensors door ------------------------------------------------------
 # Convert the HF GPT-2 safetensors at `src_path` (nh heads: safetensors doesn't
@@ -304,10 +385,11 @@ fn _cv_transpose(src, dst, d0, d1, esz): i64 {
 # `out_path`, in HF GPT-2's names and shapes: 2-D weights transposed back from
 # [out, in], everything in its source dtype (F32 / F16). A block-typed tensor
 # (1.6.0) is written as F32 holding exactly ggml's dequantized values, so the file
-# loads to what importing the GGUF gives, except Q8_0, which is kept packed (1.6.1:
-# INT8 codes plus an F16 `<name>.scale` sidecar, _cv_gg_q8_pack), losslessly. The
-# source's block types are recorded as anukulana.source.quant and the packed ones as
-# anukulana.packed. The full context is kept. Returns 0, or -1 as for
+# loads to what importing the GGUF gives, except Q8_0, Q4_0 and Q4_1, which are kept
+# packed, losslessly: Q8_0 (1.6.1) as INT8 codes plus an F16 `<name>.scale` sidecar
+# (_cv_gg_q8_pack); Q4_0 as INT4 codes plus `.scale`, and Q4_1 as UINT4 codes plus `.scale`
+# and an F16 `<name>.min` (_cv_gg_q4_pack). The source's block types are recorded as
+# anukulana.source.quant and the packed ones as anukulana.packed. The full context is kept. Returns 0, or -1 as for
 # anuk_convert_safetensors.
 fn anuk_convert_gguf(src_path, out_path, sk): i64 {
     var r = gg_open_mmap(src_path);
@@ -323,10 +405,10 @@ fn anuk_convert_gguf(src_path, out_path, sk): i64 {
     var dims = alloc(16);
     var tr = alloc(8);
     var n = 4 + 12 * ru_cfg_nl(cfg);
-    var bufs = alloc(n * 32);                 # (ptr, bytes) of each copy made, 2 per tensor at most
+    var bufs = alloc(n * 48);                 # (ptr, bytes) of each copy made, 3 per tensor at most
     var nbufs = 0;
     var qmask = 0;                            # the block types met (bit = ggml type)
-    var pmask = 0;                            # the ones kept packed (1.6.1: Q8_0)
+    var pmask = 0;                            # the ones kept packed (Q8_0, Q4_0, Q4_1)
     var rowbuf = t_alloc(3 * ru_cfg_c(cfg) + ru_cfg_f(cfg));   # any row: C, F or the 3C qkv bias
     var rc = 0;
     var i = 0;
@@ -360,7 +442,39 @@ fn anuk_convert_gguf(src_path, out_path, sk): i64 {
             var sdata = 0;
             var snb = 0;
             var sshp = 0;
-            if (gt == GG_T_Q8_0()) {
+            var mname = 0;                    # and a packed Q4_1's minimums
+            var mdata = 0;
+            if ((gt == GG_T_Q4_0()) || (gt == GG_T_Q4_1())) {
+                var uns = 0;
+                if (gt == GG_T_Q4_1()) { uns = 1; }
+                qmask = qmask | (1 << gt);
+                pmask = pmask | (1 << gt);
+                dt = TULA_DT_INT4;
+                if (uns == 1) { dt = TULA_DT_UINT4; }
+                nbytes = tula_int4_bytes(gg_entry_nelems(e));
+                snb = (gg_entry_nelems(e) / 32) * 2;
+                var c4 = mmap_anon(nbytes);
+                var s4 = mmap_anon(snb);
+                var m4 = 0;
+                if (uns == 1) { m4 = mmap_anon(snb); }
+                if ((c4 == 0) || (s4 == 0) || ((uns == 1) && (m4 == 0))) { rc = 0 - 1; }
+                else {
+                    store64(bufs + nbufs * 16, c4); store64(bufs + nbufs * 16 + 8, nbytes);
+                    store64(bufs + nbufs * 16 + 16, s4); store64(bufs + nbufs * 16 + 24, snb);
+                    nbufs = nbufs + 2;
+                    if (uns == 1) {
+                        store64(bufs + nbufs * 16, m4); store64(bufs + nbufs * 16 + 8, snb);
+                        nbufs = nbufs + 1;
+                        mname = _cv_min_name(name);
+                        mdata = m4;
+                    }
+                    _cv_gg_q4_pack(r, e, c4, s4, m4, d0, d1, load64(tr), uns);
+                    data = c4;
+                    sdata = s4;
+                    sname = _cv_scale_name(name);
+                    sshp = _cv_side_shape(d0, d1, load64(tr));
+                }
+            } elif (gt == GG_T_Q8_0()) {
                 qmask = qmask | (1 << gt);
                 pmask = pmask | (1 << gt);
                 dt = TULA_DT_INT8;
@@ -377,9 +491,7 @@ fn anuk_convert_gguf(src_path, out_path, sk): i64 {
                     data = cq;
                     sdata = cs;
                     sname = _cv_scale_name(name);
-                    sshp = _nfs_shp1(d0 / 32);
-                    if (d1 != 0 && load64(tr) == 1) { sshp = _nfs_shp2(d0 / 32, d1); }
-                    if (d1 != 0 && load64(tr) == 0) { sshp = _nfs_shp2(d0, d1 / 32); }
+                    sshp = _cv_side_shape(d0, d1, load64(tr));
                 }
             } elif (gg_type_is_quant(gt) == 1) {
                 qmask = qmask | (1 << gt);
@@ -410,6 +522,9 @@ fn anuk_convert_gguf(src_path, out_path, sk): i64 {
                 if (tula_builder_add_checked(b, _cv_dup(name), dt, shp, nd, data, nbytes) != 0) { rc = 0 - 1; }
                 if (rc == 0 && sname != 0) {
                     if (tula_builder_add_checked(b, sname, TULA_DT_F16, sshp, nd, sdata, snb) != 0) { rc = 0 - 1; }
+                }
+                if (rc == 0 && mname != 0) {
+                    if (tula_builder_add_checked(b, mname, TULA_DT_F16, sshp, nd, mdata, snb) != 0) { rc = 0 - 1; }
                 }
             }
         }

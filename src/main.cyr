@@ -54,6 +54,23 @@ fn usage(fd): i64 {
     return 0;
 }
 
+# The rest of convert's "source: GGUF" line for the block types in dq (bit = ggml type): those
+# kept packed (Q8_0 as INT8, Q4_0 as INT4, Q4_1 as UINT4, each with F16 block scales, and
+# Q4_1 with its minimums) and those written as exact F32, then the newline.
+fn _anuk_quant_note(dq): i64 {
+    var pq = dq & anuk_packed_types();
+    var fq = dq & ~anuk_packed_types();
+    if (pq != 0) {
+        _anuk_sput(", "); _anuk_sput(_cv_quant_list(pq));
+        _anuk_sput(" kept packed (4- or 8-bit codes + F16 block scales)");
+    }
+    if (fq != 0) {
+        _anuk_sput(", block types "); _anuk_sput(_cv_quant_list(fq)); _anuk_sput(" dequantized exactly to F32");
+    }
+    _anuk_sput("\n");
+    return 0;
+}
+
 # `gpt2` / `gpt2-gguf` after the import: report the model, then run the batch
 # forward against the KV-cache incremental decode (they must be bit-identical) on
 # a short fixed input. Proves the importer + wideners + mapping on a real model.
@@ -414,15 +431,7 @@ fn _anuk_convert(src, out, sk_path): i64 {
             cyr_munmap(load64(gr), load64(gr + 8));
         }
         _anuk_sput("source: GGUF");
-        var pq = dq & (1 << GG_T_Q8_0());                # kept packed (1.6.1)
-        var fq = dq & ~(1 << GG_T_Q8_0());               # dequantized to F32
-        if (pq != 0) {
-            _anuk_sput(", "); _anuk_sput(_cv_quant_list(pq)); _anuk_sput(" kept packed (INT8 + F16 block scales)");
-        }
-        if (fq != 0) {
-            _anuk_sput(", block types "); _anuk_sput(_cv_quant_list(fq)); _anuk_sput(" dequantized exactly to F32");
-        }
-        _anuk_sput("\n");
+        _anuk_quant_note(dq);
         rc = anuk_convert_gguf(src, out, load64(skc));
     } else {
         var hf = _cv_hf_config(src);
@@ -487,15 +496,7 @@ fn _anuk_convert_llama(src, out, sk, pk, gguf): i64 {
             cyr_munmap(load64(gr), load64(gr + 8));
         }
         _anuk_sput("source: GGUF, llama");
-        var pq = dq & (1 << GG_T_Q8_0());
-        var fq = dq & ~(1 << GG_T_Q8_0());
-        if (pq != 0) {
-            _anuk_sput(", "); _anuk_sput(_cv_quant_list(pq)); _anuk_sput(" kept packed (INT8 + F16 block scales)");
-        }
-        if (fq != 0) {
-            _anuk_sput(", block types "); _anuk_sput(_cv_quant_list(fq)); _anuk_sput(" dequantized exactly to F32");
-        }
-        _anuk_sput("\n");
+        _anuk_quant_note(dq);
         rc = anuk_convert_llama_gg(src, out, sk);
     } else {
         _anuk_sput("source: safetensors, llama (config.json beside it)\n");

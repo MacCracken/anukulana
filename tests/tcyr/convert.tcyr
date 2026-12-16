@@ -282,7 +282,27 @@ fn _cv_quant_c(qt, lo, hi, qname, C): i64 {
     var rb = tula_read_file(out_s);
     var packed = 0;
     if (qt == GG_T_Q8_0()) { packed = 1; }
-    if (packed == 1) {
+    if (qt == GG_T_Q4_0() || qt == GG_T_Q4_1()) { packed = 4; }
+    if (packed == 4) {
+        # Q4_0 as INT4 + .scale, Q4_1 as UINT4 + .scale + .min, the sidecars F16
+        var w4 = tula_find_name(ra, "h.0.mlp.c_proj.weight");
+        var want4 = TULA_DT_INT4;
+        if (qt == GG_T_Q4_1()) { want4 = TULA_DT_UINT4; }
+        assert_eq(tula_entry_dtype(w4), want4, "Q4_0 kept as INT4, Q4_1 as UINT4");
+        assert_eq(tula_entry_data_len(w4), 4 * C * C / 2, "two codes a byte");
+        var s4 = tula_find_name(ra, "h.0.mlp.c_proj.weight.scale");
+        assert_eq(tula_entry_dtype(s4), TULA_DT_F16, "with an F16 .scale");
+        assert_eq(tula_entry_dim(s4, 0), 4 * C / 32, "c_proj [F, C]: blocks down dim 0 ([F / 32, C])");
+        var m4 = tula_find_name(ra, "h.0.mlp.c_proj.weight.min");
+        if (qt == GG_T_Q4_1()) {
+            assert_eq(tula_entry_dtype(m4), TULA_DT_F16, "and Q4_1 an F16 .min");
+            assert_eq(tula_entry_dim(m4, 0), 4 * C / 32, "of the .scale's shape");
+        } else {
+            assert_eq(m4, 0, "Q4_0 has no .min");
+        }
+        assert_eq(tula_entry_dim(tula_find_name(ra, "wte.weight.scale"), 1), C / 32, "wte: blocks along dim 1");
+        assert_eq(_cv_meta_is(out_q, "anukulana.packed", qname), 1, "meta packed names the type");
+    } elif (packed == 1) {
         # 1.6.1: Q8_0 stays packed, INT8 codes + an F16 .scale sidecar per weight
         assert_eq(tula_entry_dtype(tula_find_name(ra, "h.0.mlp.c_proj.weight")), TULA_DT_INT8, "Q8_0 kept as INT8");
         var sc = tula_find_name(ra, "h.0.mlp.c_proj.weight.scale");
@@ -308,6 +328,8 @@ fn _cv_quant_c(qt, lo, hi, qname, C): i64 {
         var eb = tula_find_name(rb, name);
         var skip = 0;                                # packed: the reload check covers it
         if (ea != 0 && tula_entry_dtype(ea) == TULA_DT_INT8) { skip = 1; }
+        if (ea != 0 && tula_entry_dtype(ea) == TULA_DT_INT4) { skip = 1; }
+        if (ea != 0 && tula_entry_dtype(ea) == TULA_DT_UINT4) { skip = 1; }
         if (ea == 0 || eb == 0) { diff = diff + 1; }
         elif (skip == 1) { skip = 0; }
         elif (tula_entry_data_len(ea) != tula_entry_data_len(eb)) { diff = diff + 1; }
@@ -391,6 +413,165 @@ fn test_packed_q8_convention(): i64 {
     return 0;
 }
 
+# Packed Q4_0 / Q4_1 read back directly: INT4 codes with an F16 `.scale`, UINT4 codes
+# with an F16 `.scale` and `.min`, in the three shapes Q8_0's sidecars take. Where the
+# blocks run along consecutive elements (a vector, and blocks along dim 1) tula's own
+# tula_int4_unpack / tula_uint4_unpack, given the same scales widened to f64, are the
+# oracle: anukulana's nibble order and sign must be tula's. Q4_1's value is that rounded to
+# f32, as ggml rounds it. Blocks down dim 0 are checked by the formula. Codes differ per
+# element and scales and minimums per block, so no ordering slip can hide; one assertion
+# also requires that the f32 rounding changed some Q4_1 values.
+fn _p4_code(f, uns): i64 {
+    if (uns == 1) { return (f * 7 + 3) % 16; }
+    return ((f * 5 + 1) % 16) - 8;                   # -8..7
+}
+# n codes packed in tula's layout: element f in byte f / 2, low nibble when f is even
+fn _p4_codes(n, uns): i64 {
+    var c = alloc(n / 2 + 8);
+    memset(c, 0, n / 2 + 8);
+    var f = 0;
+    while (f < n) {
+        var v = _p4_code(f, uns) & 15;
+        if ((f & 1) == 1) { v = v << 4; }
+        store8(c + (f >> 1), load8(c + (f >> 1)) | v);
+        f = f + 1;
+    }
+    return c;
+}
+# Block b's f16 scale and minimum, each with a full 11-bit significand: the scales near
+# 2^-14 or 2^-5, the minimums near -7, so q x d + m spans up to 28 bits and its rounding to
+# f32 shows (a Q4_1 read that skipped it would differ).
+fn _p4_scale_bits(b): i64 {
+    if ((b & 1) == 0) { return 0x0400 + (b * 37) % 1000; }
+    return 0x2800 + (b * 41) % 1000;
+}
+fn _p4_min_bits(b): i64 { return 0xC700 + (b * 53) % 700; }
+fn _p4_scale(b): i64 { return _st_f16_to_f64(_p4_scale_bits(b)); }
+fn _p4_min(b): i64 { return _st_f16_to_f64(_p4_min_bits(b)); }
+fn _p4_side(nb, mins): i64 {
+    var h = alloc(nb * 2);
+    var b = 0;
+    while (b < nb) {
+        var v = _p4_scale_bits(b);
+        if (mins == 1) { v = _p4_min_bits(b); }
+        store16(h + b * 2, v);
+        b = b + 1;
+    }
+    return h;
+}
+fn _p4_f64s(nb, mins): i64 {
+    var x = t_alloc(nb);
+    var b = 0;
+    while (b < nb) {
+        var v = _p4_scale(b);
+        if (mins == 1) { v = _p4_min(b); }
+        store64(x + b * 8, v);
+        b = b + 1;
+    }
+    return x;
+}
+# Mismatches of entry nm ([d0, d1], d1 = 0 for a vector) against the oracle; axis 1 and
+# vectors through tula's unpack, axis 0 by the formula. Also reads [7, 7 + 9) alone: an odd
+# start begins on a high nibble.
+fn _p4_bad(r, nm, d0, d1, axis, uns): i64 {
+    var e = tula_find_name(r, nm);
+    if (e == 0) { return 9999; }
+    var n = d0;
+    if (d1 != 0) { n = d0 * d1; }
+    var got = t_alloc(n);
+    if (anuk_tula_read_f64_range(r, e, 0, n, got) != 0) { return n + 1; }
+    var want = t_alloc(n);
+    var nb = n / 32;
+    if (axis == 1 || d1 == 0) {
+        if (uns == 0) { tula_int4_unpack(_p4_codes(n, 0), _p4_f64s(nb, 0), n, 32, want); }
+        else {
+            tula_uint4_unpack(_p4_codes(n, 1), _p4_f64s(nb, 0), _p4_f64s(nb, 1), n, 32, want);
+            var q = 0;
+            while (q < n) { store64(want + q * 8, f32_to(f32_from(load64(want + q * 8)))); q = q + 1; }
+        }
+    } else {
+        var f = 0;
+        while (f < n) {
+            var b = (f / d1 / 32) * d1 + f % d1;          # blocks down dim 0
+            var v = f64_mul(f64_from(_p4_code(f, uns)), _p4_scale(b));
+            if (uns == 1) { v = f32_to(f32_from(f64_add(v, _p4_min(b)))); }
+            store64(want + f * 8, v);
+            f = f + 1;
+        }
+    }
+    var bad = 0;
+    var k = 0;
+    while (k < n) { if (load64(got + k * 8) != load64(want + k * 8)) { bad = bad + 1; } k = k + 1; }
+    var mid = t_alloc(9);
+    if (anuk_tula_read_f64_range(r, e, 7, 9, mid) != 0) { return n + 2; }
+    k = 0;
+    while (k < 9) { if (load64(mid + k * 8) != load64(got + (7 + k) * 8)) { bad = bad + 1; } k = k + 1; }
+    return bad;
+}
+# add a packed tensor nm with its sidecars; sh is the sidecars' shape (nd dims, nb blocks)
+fn _p4_add(b, nm, uns, shp, nd, n, sh, nb): i64 {
+    var dt = TULA_DT_INT4;
+    if (uns == 1) { dt = TULA_DT_UINT4; }
+    tula_builder_add_checked(b, nm, dt, shp, nd, _p4_codes(n, uns), n / 2);
+    tula_builder_add_checked(b, _cv_scale_name(nm), TULA_DT_F16, sh, nd, _p4_side(nb, 0), nb * 2);
+    if (uns == 1) { tula_builder_add_checked(b, _cv_min_name(nm), TULA_DT_F16, sh, nd, _p4_side(nb, 1), nb * 2); }
+    return 0;
+}
+fn test_packed_q4_convention(): i64 {
+    var b = tula_builder_new_cap(48);
+    _p4_add(b, "s0", 0, _nfs_shp2(64, 4), 2, 256, _nfs_shp2(2, 4), 8);       # blocks down dim 0
+    _p4_add(b, "s1", 0, _nfs_shp2(4, 64), 2, 256, _nfs_shp2(4, 2), 8);       # blocks along dim 1
+    _p4_add(b, "sv", 0, _nfs_shp1(64), 1, 64, _nfs_shp1(2), 2);
+    _p4_add(b, "u0", 1, _nfs_shp2(64, 4), 2, 256, _nfs_shp2(2, 4), 8);
+    _p4_add(b, "u1", 1, _nfs_shp2(4, 64), 2, 256, _nfs_shp2(4, 2), 8);
+    _p4_add(b, "uv", 1, _nfs_shp1(64), 1, 64, _nfs_shp1(2), 2);
+    # refusals
+    tula_builder_add_checked(b, "none", TULA_DT_INT4, _nfs_shp1(64), 1, _p4_codes(64, 0), 32);
+    tula_builder_add_checked(b, "f32s", TULA_DT_INT4, _nfs_shp1(64), 1, _p4_codes(64, 0), 32);
+    tula_builder_add_checked(b, "f32s.scale", TULA_DT_F32, _nfs_shp1(2), 1, alloc(8), 8);
+    tula_builder_add_checked(b, "odd", TULA_DT_INT4, _nfs_shp2(64, 4), 2, _p4_codes(256, 0), 128);
+    tula_builder_add_checked(b, "odd.scale", TULA_DT_F16, _nfs_shp2(4, 2), 2, _p4_side(8, 0), 16);
+    tula_builder_add_checked(b, "nomin", TULA_DT_UINT4, _nfs_shp1(64), 1, _p4_codes(64, 1), 32);
+    tula_builder_add_checked(b, "nomin.scale", TULA_DT_F16, _nfs_shp1(2), 1, _p4_side(2, 0), 4);
+    tula_builder_add_checked(b, "f32m", TULA_DT_UINT4, _nfs_shp1(64), 1, _p4_codes(64, 1), 32);
+    tula_builder_add_checked(b, "f32m.scale", TULA_DT_F16, _nfs_shp1(2), 1, _p4_side(2, 0), 4);
+    tula_builder_add_checked(b, "f32m.min", TULA_DT_F32, _nfs_shp1(2), 1, alloc(8), 8);
+    tula_builder_add_checked(b, "axes", TULA_DT_UINT4, _nfs_shp2(64, 64), 2, _p4_codes(4096, 1), 2048);
+    tula_builder_add_checked(b, "axes.scale", TULA_DT_F16, _nfs_shp2(64, 2), 2, _p4_side(128, 0), 256);
+    tula_builder_add_checked(b, "axes.min", TULA_DT_F16, _nfs_shp2(2, 64), 2, _p4_side(128, 1), 256);
+    assert_gt(tula_builder_write_file(b, "/tmp/anuk_p4.tula"), 0, "the packed 4-bit file writes");
+    var r = tula_read_file("/tmp/anuk_p4.tula");
+    assert_nonnull(r, "and reads (strict-valid)");
+    assert_eq(_p4_bad(r, "s0", 64, 4, 0, 0), 0, "INT4 [64, 4], scales [2, 4]: blocks down dim 0");
+    assert_eq(_p4_bad(r, "s1", 4, 64, 1, 0), 0, "INT4 [4, 64], scales [4, 2]: equals tula_int4_unpack");
+    assert_eq(_p4_bad(r, "sv", 64, 0, 0, 0), 0, "INT4 [64], scales [2]: equals tula_int4_unpack");
+    assert_eq(_p4_bad(r, "u0", 64, 4, 0, 1), 0, "UINT4 [64, 4], scale and min [2, 4]");
+    assert_eq(_p4_bad(r, "u1", 4, 64, 1, 1), 0, "UINT4 [4, 64]: equals tula_uint4_unpack, rounded to f32");
+    assert_eq(_p4_bad(r, "uv", 64, 0, 0, 1), 0, "UINT4 [64]: likewise");
+    var out = t_alloc(4096);
+    assert_eq(anuk_tula_read_f64_range(r, tula_find_name(r, "none"), 0, 64, out), 0 - 1,
+      "INT4 without a sidecar is refused");
+    assert_eq(anuk_tula_read_f64_range(r, tula_find_name(r, "f32s"), 0, 64, out), 0 - 1, "an F32 .scale is refused");
+    assert_eq(anuk_tula_read_f64_range(r, tula_find_name(r, "odd"), 0, 256, out), 0 - 1,
+      "a .scale of neither shape is refused");
+    assert_eq(anuk_tula_read_f64_range(r, tula_find_name(r, "nomin"), 0, 64, out), 0 - 1,
+      "UINT4 without a .min is refused");
+    assert_eq(anuk_tula_read_f64_range(r, tula_find_name(r, "f32m"), 0, 64, out), 0 - 1, "an F32 .min is refused");
+    assert_eq(anuk_tula_read_f64_range(r, tula_find_name(r, "axes"), 0, 4096, out), 0 - 1,
+      "a .min on the other axis than its .scale is refused");
+    var ue = tula_find_name(r, "u1");                # the rounding is not idle here
+    anuk_tula_read_f64_range(r, ue, 0, 256, out);
+    var raw = t_alloc(256);
+    tula_uint4_unpack(_p4_codes(256, 1), _p4_f64s(8, 0), _p4_f64s(8, 1), 256, 32, raw);
+    var moved = 0;
+    var q = 0;
+    while (q < 256) { if (load64(out + q * 8) != load64(raw + q * 8)) { moved = moved + 1; } q = q + 1; }
+    assert_gt(moved, 0, "rounding Q4_1's sum to f32 changes some values of these blocks");
+    assert(streq(_anuk_dtype_name(TULA_DT_INT4), "int4") == 1, "inspect names INT4");
+    assert(streq(_anuk_dtype_name(TULA_DT_UINT4), "uint4") == 1, "and UINT4");
+    return 0;
+}
+
 fn test_convert_quant(): i64 {
     _cv_quant(GG_T_Q8_0(), 0 - 50, 50, "Q8_0");
     _cv_quant(GG_T_Q4_0(), 0 - 8, 7, "Q4_0");
@@ -441,6 +622,79 @@ fn _pk_gg_check(r, e, d0, d1, tr): i64 {
     }
     return bad;
 }
+# _cv_gg_q4_pack against the GGUF reader: a raw Q4_0 or Q4_1 tensor ne = [64, 3] (3 ggml rows
+# of two blocks) with a different scale, minimum and code pattern per block packs as a Conv1D
+# weight (tr = 1, HF [64, 3]) and as an embedding (tr = 0, HF [3, 64]); each must read back
+# through the tula door exactly as the GGUF door reads it.
+fn _p4_gg_check(r, e, d0, d1, tr, uns): i64 {
+    var codes = alloc(104);
+    memset(codes, 0, 104);
+    var scales = alloc(12);
+    var mins = alloc(12);
+    _cv_gg_q4_pack(r, e, codes, scales, mins, d0, d1, tr, uns);
+    var b = tula_builder_new_cap(4);
+    var dt = TULA_DT_INT4;
+    if (uns == 1) { dt = TULA_DT_UINT4; }
+    tula_builder_add_checked(b, "w", dt, _nfs_shp2(d0, d1), 2, codes, 96);
+    var ssh = _cv_side_shape(d0, d1, tr);
+    tula_builder_add_checked(b, "w.scale", TULA_DT_F16, ssh, 2, scales, 12);
+    if (uns == 1) { tula_builder_add_checked(b, "w.min", TULA_DT_F16, ssh, 2, mins, 12); }
+    tula_builder_write_file(b, "/tmp/anuk_p4gg.tula");
+    var t = tula_read_file("/tmp/anuk_p4gg.tula");
+    if (t == 0) { return 1000; }
+    var got = t_alloc(192);
+    if (anuk_tula_read_f64_range(t, tula_find_name(t, "w"), 0, 192, got) != 0) { return 1001; }
+    var gg = t_alloc(192);
+    gg_read_f64(r, e, gg);
+    var bad = 0;
+    var i = 0;
+    while (i < d0) {
+        var j = 0;
+        while (j < d1) {
+            var want = load64(gg + (i * d1 + j) * 8);
+            if (tr == 1) { want = load64(gg + (j * d0 + i) * 8); }
+            if (load64(got + (i * d1 + j) * 8) != want) { bad = bad + 1; }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return bad;
+}
+fn _p4_gg_raw(uns): i64 {
+    var bsz = 18;
+    var qo = 2;
+    if (uns == 1) { bsz = 20; qo = 4; }
+    var raw = alloc(6 * bsz);
+    var bk = 0;
+    while (bk < 6) {
+        store16(raw + bk * bsz, _p4_scale_bits(bk));
+        if (uns == 1) { store16(raw + bk * bsz + 2, _p4_min_bits(bk)); }
+        var k = 0;
+        while (k < 16) { store8(raw + bk * bsz + qo + k, (bk * 29 + k * 11) & 0xFF); k = k + 1; }
+        bk = bk + 1;
+    }
+    var w = _ggw_new();
+    var gt = GG_T_Q4_0();
+    if (uns == 1) { gt = GG_T_Q4_1(); }
+    _ggw_add_raw(w, "w", raw, 64, 3, 2, gt, 6 * bsz);
+    var lp = alloc(8);
+    var buf = _ggw_finish(w, 0, 32, 0, lp);
+    return gg_open(buf, load64(lp));
+}
+fn test_q4_pack_orders(): i64 {
+    var r0 = _p4_gg_raw(0);
+    assert_nonnull(r0, "the raw Q4_0 tensor opens");
+    assert_eq(_p4_gg_check(r0, gg_find(r0, "w"), 64, 3, 1, 0), 0,
+      "Q4_0 packed as a Conv1D weight reads as the GGUF door");
+    assert_eq(_p4_gg_check(r0, gg_find(r0, "w"), 3, 64, 0, 0), 0, "Q4_0 packed as an embedding, likewise");
+    var r1 = _p4_gg_raw(1);
+    assert_nonnull(r1, "the raw Q4_1 tensor opens");
+    assert_eq(_p4_gg_check(r1, gg_find(r1, "w"), 64, 3, 1, 1), 0,
+      "Q4_1 packed as a Conv1D weight reads as the GGUF door");
+    assert_eq(_p4_gg_check(r1, gg_find(r1, "w"), 3, 64, 0, 1), 0, "Q4_1 packed as an embedding, likewise");
+    return 0;
+}
+
 fn test_q8_pack_orders(): i64 {
     var raw = alloc(6 * 34);
     var bk = 0;
@@ -465,7 +719,9 @@ fn test_q8_pack_orders(): i64 {
 fn main(): i64 {
     alloc_init();
     test_q8_pack_orders();
+    test_q4_pack_orders();
     test_packed_q8_convention();
+    test_packed_q4_convention();
     test_convert_quant();
     test_convert_doors();
     test_full_context();

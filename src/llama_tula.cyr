@@ -8,9 +8,10 @@
 #     - From a llama.cpp GGUF the data is already [out, in], so nothing is transposed; attn_q /
 #       attn_k rows are moved back from Meta's interleaved order to HF's (row h*hd + p*hd/2 + i
 #       takes GGUF row h*hd + 2i + p, the inverse of llama.cpp's LlamaModel.permute). A block
-#       type is written as F32 holding exactly ggml's dequantized values, except Q8_0, which is
-#       kept packed (INT8 codes plus an F16 `<name>.scale` sidecar of [out, in / 32]: blocks
-#       run along dim 1), each row moved with its scales.
+#       type is written as F32 holding exactly ggml's dequantized values, except Q8_0, Q4_0 and
+#       Q4_1, which are kept packed: INT8, INT4 or UINT4 codes plus an F16 `<name>.scale`
+#       sidecar of [out, in / 32] (blocks run along dim 1), and for Q4_1 an F16 `<name>.min`
+#       of the same shape, each row moved with its scales.
 #   - "cfg" F64 [8]: V, C, T (the full context), nh, nkv, NL, F, attn_bias, as every converted
 #     file stores it, and "cfg.ext" F64 [16]: the extended descriptor's slots 8..23 by meaning
 #     (norm kind, eps as N, position kind, RoPE base, RoPE scaling, MLP kind, head kind,
@@ -113,7 +114,7 @@ fn _ll_finish(b, cfg, src_path, out_path, sk): i64 {
 
 # A builder sized for the llama tensor set, a .scale sidecar beside each, cfg, cfg.ext and the
 # metadata.
-fn _ll_builder(cfg): i64 { return tula_builder_new_cap(2 * _ll_count(cfg) + 6); }
+fn _ll_builder(cfg): i64 { return tula_builder_new_cap(3 * _ll_count(cfg) + 6); }
 
 # Convert the HF llama safetensors at `src_path` (its config.json beside it) into a signed
 # tula file at `out_path`, every tensor in its source dtype, byte for byte. Returns 0, or -1:
@@ -179,6 +180,33 @@ fn _ll_q8_rows(p, codes, scales, rows, cols, ph): i64 {
     return 0;
 }
 
+# A Q4_0 (uns = 0) or Q4_1 GGUF matrix of `rows` x `cols` kept packed in HF order, as
+# _ll_q8_rows keeps Q8_0: row r's codes (INT4 or UINT4, tula's layout, _cv_q4_nib) at
+# elements r * cols .., its f16 block scales into scales[r * (cols / 32) ..] and, for Q4_1,
+# its f16 minimums into mins likewise, all from GGUF row _ll_grow(r). codes must be zeroed.
+fn _ll_q4_rows(p, codes, scales, mins, rows, cols, ph, uns): i64 {
+    var bsz = 18;
+    var qo = 2;
+    if (uns == 1) { bsz = 20; qo = 4; }
+    var bpr = cols / 32;
+    var r = 0;
+    while (r < rows) {
+        var g = _ll_grow(r, ph, rows);
+        var c = 0;
+        while (c < bpr) {
+            var blk = p + (g * bpr + c) * bsz;
+            var si = r * bpr + c;
+            memcpy(scales + si * 2, blk, 2);
+            if (uns == 1) { memcpy(mins + si * 2, blk + 2, 2); }
+            var k = 0;
+            while (k < 32) { _cv_nib_set(codes, si * 32 + k, _cv_q4_nib(blk + qo, k, uns)); k = k + 1; }
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    return 0;
+}
+
 # A block-typed GGUF tensor as F32 in HF order (rows x cols; cols = n and rows = 1 for a
 # vector): ggml's dequantized values, exact in f32. rowbuf holds one row (f64). Returns 0/-1.
 fn _ll_dequant_rows(r, e, dst, rows, cols, ph, rowbuf): i64 {
@@ -204,7 +232,7 @@ fn anuk_convert_llama_gg(src_path, out_path, sk): i64 {
     if (b == 0) { return 0 - 1; }
     var hf = alloc(96); var gg = alloc(96); var dims = alloc(16); var phc = alloc(8);
     var n = _ll_count(cfg);
-    var bufs = alloc(n * 32);
+    var bufs = alloc(n * 48);                            # (ptr, bytes), 3 per tensor at most
     var nbufs = 0;
     var qmask = 0;
     var pmask = 0;
@@ -242,7 +270,39 @@ fn anuk_convert_llama_gg(src_path, out_path, sk): i64 {
             var sdata = 0;
             var snb = 0;
             var sshp = 0;
-            if (gt == GG_T_Q8_0()) {
+            var mname = 0;
+            var mdata = 0;
+            if ((gt == GG_T_Q4_0()) || (gt == GG_T_Q4_1())) {
+                var uns = 0;
+                if (gt == GG_T_Q4_1()) { uns = 1; }
+                qmask = qmask | (1 << gt);
+                pmask = pmask | (1 << gt);
+                dt = TULA_DT_INT4;
+                if (uns == 1) { dt = TULA_DT_UINT4; }
+                nbytes = tula_int4_bytes(rows * cols);
+                snb = (rows * cols / 32) * 2;
+                var c4 = mmap_anon(nbytes);
+                var s4 = mmap_anon(snb);
+                var m4 = 0;
+                if (uns == 1) { m4 = mmap_anon(snb); }
+                if ((c4 == 0) || (s4 == 0) || ((uns == 1) && (m4 == 0))) { rc = 0 - 1; }
+                else {
+                    store64(bufs + nbufs * 16, c4); store64(bufs + nbufs * 16 + 8, nbytes);
+                    store64(bufs + nbufs * 16 + 16, s4); store64(bufs + nbufs * 16 + 24, snb);
+                    nbufs = nbufs + 2;
+                    if (uns == 1) {
+                        store64(bufs + nbufs * 16, m4); store64(bufs + nbufs * 16 + 8, snb);
+                        nbufs = nbufs + 1;
+                        mname = _cv_min_name(hf);
+                        mdata = m4;
+                    }
+                    _ll_q4_rows(data, c4, s4, m4, rows, cols, ph, uns);
+                    data = c4;
+                    sdata = s4;
+                    sname = _cv_scale_name(hf);
+                    sshp = _cv_side_shape(d0, d1, 0);
+                }
+            } elif (gt == GG_T_Q8_0()) {
                 qmask = qmask | (1 << gt);
                 pmask = pmask | (1 << gt);
                 dt = TULA_DT_INT8;
@@ -289,6 +349,9 @@ fn anuk_convert_llama_gg(src_path, out_path, sk): i64 {
                 if (tula_builder_add_checked(b, _cv_dup(hf), dt, shp, nd, data, nbytes) != 0) { rc = 0 - 1; }
                 if ((rc == 0) && (sname != 0)) {
                     if (tula_builder_add_checked(b, sname, TULA_DT_F16, sshp, nd, sdata, snb) != 0) { rc = 0 - 1; }
+                }
+                if ((rc == 0) && (mname != 0)) {
+                    if (tula_builder_add_checked(b, mname, TULA_DT_F16, sshp, nd, mdata, snb) != 0) { rc = 0 - 1; }
                 }
             }
         }

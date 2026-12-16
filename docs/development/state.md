@@ -1,9 +1,22 @@
 # anukulana — Current State
 
-> **Last refresh**: 2026-12-15 (1.8.3) | **Cadence**: every release.
+> **Last refresh**: 2026-12-15 (1.9.0) | **Cadence**: every release.
 > `CLAUDE.md` is preferences/process; this file is volatile state.
 
 ## Version
+
+**1.9.0 — 2026-12-15 (packed 4-bit `convert`).**
+- **What changed:** `convert` keeps Q4_0 (INT4 + F16 `.scale`) and Q4_1 (UINT4 + F16 `.scale` and
+  `.min`) packed, for GPT-2 and llama, as it keeps Q8_0 (1.6.1); the reader decodes them with the
+  GGUF door's arithmetic. Q5_x and the K-quants stay exact F32.
+- **Proven:**
+  - GPT-2's and SmolLM2's Q4_0 / Q4_1 files reload bit-identical to their GGUF imports (0 of
+    124.4M / 134.7M params differing);
+  - the 14 GPT-2 outputs and the files they write are 1.8.3's;
+  - 16 injected bugs, each caught.
+- **Smaller and faster:** a Q4_0 GPT-2 is 73.1 MB (497.8 MB at 1.8.3), converted in 7.6 s (20.3)
+  and loaded in 4.3 s (8.0).
+- **Suite:** **943** on x86_64 and under qemu-aarch64 (+55: `convert` +34, `llama` +21).
 
 **1.8.3 — 2026-12-15 (the dependency catch-up).**
 - **What changed:** tula 1.6.1 → 1.13.0 and sigil 3.13.15 → 3.14.6, the newest sigil on cyrius
@@ -237,7 +250,7 @@ CHANGELOG.
 
 - **tula 1.13.0** (since 1.8.3; format v1 frozen) — anukulana **M1 DONE** (consumed); 1.2.2 uses
   its strict validator on every signed file it reads. Its INT4 (ADR 0011) and UINT4 (ADR 0015)
-  answer anukulana's sidecar request, so packed 4-bit `convert` is unblocked.
+  answer anukulana's sidecar request; 1.9.0's packed 4-bit `convert` uses them.
 - **rupantara 0.7.1** (1.7.0; 0.6.1 from 1.5.1, 0.5.3 through 1.5.0) (forward + KV-cache
   decode, validated entries) — consumed by the import path; **M2 DONE** on it. 1.7.0 calls only
   its public layout names. 1.2.2
@@ -254,11 +267,12 @@ CHANGELOG.
 
 1.8.0 imports the llama architecture through both doors; 1.8.1 adds quantized llama GGUF, LoRA /
 QLoRA over llama, and persistence; 1.8.2 adds text through SmolLM2's tokenizer, which closes the
-planned 1.8.x bites; 1.8.3 catches the dependencies up. Left in **1.7.x**: be
+planned 1.8.x bites; 1.8.3 catches the dependencies up; 1.9.0 keeps Q4_0 and Q4_1 packed in
+`convert`. Left in **1.7.x**: be
 rupantara's 1.0 consumer gate on its `1.0.0-rc.N` tags (its 0.8.x). anukulana's own 1.x.x work is
 unblocked too: the
-bit-identical `lora_adam` hoist, duplicate-name detection in safetensors headers, and packed 4-bit
-`convert` (tula 1.13.0's INT4 and UINT4, since 1.8.3). Every request filed with other repos on
+bit-identical `lora_adam` hoist, duplicate-name detection in safetensors headers, and the
+quantization drift measured on text prompts. Every request filed with other repos on
 2026-11-09 is resolved: rupantara's two (the softmax `exp` cost, the 29 layout helpers), akshara's (a
 pretrained GPT-2 vocabulary), sigil's (SHA-512 speed, sigil 3.14.0, taken in 1.8.3) and tula's (the
 INT8 scale sidecar, answered by its ADRs 0011 and 0015). See

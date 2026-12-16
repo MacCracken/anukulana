@@ -6,6 +6,84 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-15
+
+Packed 4-bit `convert`: Q4_0 and Q4_1 are kept packed on tula's INT4 and UINT4, as Q8_0 has been
+since 1.6.1. A Q4_0 GPT-2 converts to a 73.1 MB signed file instead of 497.8 MB, and every
+converted file still loads bit-identical to its GGUF import.
+
+### Added
+
+- **Q4_0 and Q4_1 kept packed by `convert`**, for GPT-2 and llama, on tula 1.13.0's INT4 (ADR
+  0011) and UINT4 (ADR 0015).
+  - **Q4_0:** INT4 codes (`q − 8`) with an F16 `<name>.scale`.
+  - **Q4_1:** UINT4 codes (`q`) with an F16 `<name>.scale` and an F16 `<name>.min` of the same
+    shape.
+  - **The layout:** codes in HF's element order and tula's layout, two to a byte (element `2k`
+    in byte `k`'s low nibble). A ggml block's byte-j pairing of elements j and j + 16 is laid
+    out again. The sidecars take Q8_0's shapes: `[d0/32, d1]` for a transposed Conv1D weight,
+    `[d0, d1/32]` for a row-major matrix, `[d0/32]` for a vector.
+  - **Scales and minimums stay F16**, as the GGUF stores them: anukulana's Q8_0 convention,
+    which ADR 0011 allows.
+  - **Decoding:** `anuk_tula_read_f64_range` decodes them with the GGUF door's arithmetic: Q4_0
+    `c × d`, Q4_1 `q × d + m` rounded to f32 as ggml rounds it.
+  - **Refused:** a 4-bit tensor without its F16 sidecars of a valid shape, and a UINT4 whose
+    `.min` is on a different axis from its `.scale`.
+  - **Still exact F32:** Q5_0 / Q5_1 (tula has no 5-bit dtype) and the K-quants (two-level
+    scales).
+- **`anuk_packed_types()`**: the mask of the block types `convert` keeps packed.
+- **`inspect`** names tula 1.7–1.12's dtypes: `i16`, `i32`, `i64`, `u8`, `bool`, `f8_e4m3`,
+  `f8_e5m2`, `int4`, `uint4`. They printed as `?` before.
+
+### Changed
+
+- **`convert`'s "source: GGUF" line** names every packed type: "Q4_0 kept packed (4- or 8-bit
+  codes + F16 block scales)". It used to say Q4_0 and Q4_1 were dequantized to F32.
+- **`make llama-persist`** converts and loads SmolLM2's Q8_0, Q4_0 and Q4_1 GGUFs when present
+  (`LLAMA_PACKED`). The realweights GGUF job converts and loads GPT-2's Q8_0, Q4_0 and Q4_1.
+- **The builders and buffer lists** have room for three tensors per weight (codes, `.scale`,
+  `.min`).
+
+### Performance
+
+- **Packed 4-bit files, 1.8.3 → now.** Min of three, the two binaries run in rotation in one
+  session. Every reload is bit-identical to the GGUF import (0 of 124,439,808 params differing
+  for GPT-2, 0 of 134,659,584 for SmolLM2).
+
+  | Source | File size | `convert` | load (`gpt2-load` / `llama-load`) |
+  |---|---:|---:|---:|
+  | GPT-2 Q4_0 (GGUF 73.1 MB) | 497.8 → **73.1 MB** | 20.3 → **7.6 s** | 8.0 → **4.3 s** |
+  | GPT-2 Q4_1 (GGUF 80.8 MB) | 497.8 → **80.9 MB** | 21.8 → **9.3 s** | 8.2 → **5.5 s** |
+  | SmolLM2 Q4_0 (GGUF 91.7 MB) | 454.9 → **90.0 MB** | 20.3 → **7.7 s** | 8.3 → **4.2 s** |
+  | SmolLM2 Q4_1 (GGUF 98.4 MB) | 454.9 → **96.7 MB** | 20.9 → **8.6 s** | 8.2 → **4.5 s** |
+
+  SmolLM2's files are smaller than their GGUFs because llama.cpp's GGUF also holds 1.77 MB of
+  tokenizer metadata; GPT-2's gguf-py files hold none.
+
+### Tests
+
+- **`convert.tcyr` (+34, 163):**
+  - **The packed 4-bit reader** on hand-built files in all three shapes. Where blocks run along
+    consecutive elements, tula's own `tula_int4_unpack` / `tula_uint4_unpack` are the oracle, so
+    the nibble order and sign are tula's. The scales and minimums have full f16 significands, so
+    Q4_1's f32 rounding is observable: one assertion requires that it changes some values.
+  - **Every refusal**, and reads from odd starting elements.
+  - **The GPT-2 packer** against the GGUF reader, in both orientations, with a different scale,
+    minimum and code pattern per block.
+  - **The quantized round trips** now expect Q4_0 / Q4_1 packed.
+- **`llama.tcyr` (+21, 192):**
+  - **The row packers** for Q4_0, Q4_1 and Q8_0 against the GGUF reader, with a different scale
+    (and minimum) per block, under Q/K's row map.
+  - **Q4_0 and Q4_1 round trips**, packed, with their files checked.
+- **943 tests** pass on x86_64 and under qemu-aarch64; lint, fmt, vet and doc pass.
+- **GPT-2 unchanged:** the 14 real-checkpoint outputs and the files `gpt2-tula` and `convert`
+  write are byte-identical to 1.8.3's.
+- **`make llama-persist`** converts five SmolLM2 sources (safetensors, F32 GGUF, Q8_0, Q4_0,
+  Q4_1); every reload is bit-identical and `llama-load` runs each.
+- **Mutation:** 16 injected bugs in the reader and both packers, each caught. Three of them,
+  scale indexing in the llama Q4 and Q8_0 row packers and Q4_1's f32 rounding, are caught only
+  by the per-block tests added here. The earlier round trips use one scale per type.
+
 ## [1.8.3] - 2026-12-15
 
 The dependency catch-up: tula 1.6.1 → 1.13.0 and sigil 3.13.15 → 3.14.6, on the same cyrius pin

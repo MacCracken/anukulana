@@ -8,8 +8,8 @@ since 1.8.3, its dependency catch-up). Asks 1 and 2 are answered by two ADRs:
 - **ADR 0015** (UINT4) adds the `"<name>.min"` sidecar this issue asked for, for Q4_1
   (`value = code × scale + min`).
 
-Ask 3, a strict check of the pairing, was not taken; anukulana checks it on read. Writing the
-4-bit types packed is anukulana's roadmap item "Packed 4-bit and K-quant data in `convert`".
+Ask 3, a strict check of the pairing, was not taken; anukulana checks it on read. anukulana
+1.9.0 writes Q4_0 and Q4_1 packed this way (INT4 / UINT4 with F16 `.scale`, and Q4_1's F16 `.min`).
 **Placement:** 1.8.x (the int4 ADR); a note on ADR 0002 at tula's convenience.
 **Discovered:** 2026-11-09, by anukulana 1.6.1, which writes these files.
 **Severity:** None today. It matters once a second consumer reads anukulana's files, or once tula fixes

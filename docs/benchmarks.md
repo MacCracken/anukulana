@@ -59,6 +59,19 @@ rosnet 1.4.1, rupantara 0.5.3). Every gate passed in both captures.
 Fidelity at 1.3.0: argmax exact at all 48 positions, worst last-row maxrel **1.049e-6** (1.0: 1.05e-6), so
 the GELU `tanh` change at cyrius 6.6.13 (up to 2 ulp) did not move the gate.
 
+## Packed 4-bit `convert` (1.9.0, 2026-12-15)
+
+`convert` keeps Q4_0 and Q4_1 packed (INT4 / UINT4 plus F16 sidecars), where 1.8.3 wrote them as
+exact F32. Min of three, the two binaries run in rotation in one session; every reload is
+bit-identical to the GGUF import:
+
+| Source | File size | `convert` | load |
+|---|---:|---:|---:|
+| GPT-2 Q4_0 (GGUF 73.1 MB) | 497.8 → **73.1 MB** | 20.3 → **7.6 s** | 8.0 → **4.3 s** |
+| GPT-2 Q4_1 (GGUF 80.8 MB) | 497.8 → **80.9 MB** | 21.8 → **9.3 s** | 8.2 → **5.5 s** |
+| SmolLM2 Q4_0 (GGUF 91.7 MB) | 454.9 → **90.0 MB** | 20.3 → **7.7 s** | 8.3 → **4.2 s** |
+| SmolLM2 Q4_1 (GGUF 98.4 MB) | 454.9 → **96.7 MB** | 20.9 → **8.6 s** | 8.2 → **4.5 s** |
+
 ## Signed files after the dependency catch-up (1.8.3, 2026-12-15)
 
 Signing and verifying a whole file runs on sigil's SHA-512, which anukulana asked sigil to speed up

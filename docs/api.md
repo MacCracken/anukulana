@@ -176,8 +176,18 @@ axis. The sidecar's shape names the axis: `[d0/32, d1]` (blocks down dim 0, a
 Conv1D weight transposed back), `[d0, d1/32]` (along dim 1, an embedding) or
 `[d0/32]` (a vector); the two 2-D shapes can't coincide. A code `q` with scale `d`
 loads as `q × d`, exactly the GGUF import's value, so the reload stays
-bit-identical. Packed types are recorded as `anukulana.packed`. The other block
-types stay exact F32 until tula has a 4-bit dtype (tula 1.8).
+bit-identical. Packed types are recorded as `anukulana.packed`. *(1.9.0)* **Q4_0 and
+Q4_1 are kept packed too**, on tula's INT4 (ADR 0011) and UINT4 (ADR 0015):
+- **Q4_0** as **INT4 codes** (`q − 8`) with an F16 `<name>.scale`; a code `c` loads as `c × d`.
+- **Q4_1** as **UINT4 codes** (`q`) with an F16 `<name>.scale` (`d`) and an F16
+  **`<name>.min`** (`m`) of the same shape; a code loads as `q × d + m` rounded to f32, as ggml
+  computes it.
+
+The codes are in HF's element order and tula's layout (element `2k` in byte `k`'s low nibble),
+two to a byte, and the sidecars take Q8_0's shapes. The reader refuses a 4-bit tensor without
+its F16 sidecars of a valid shape, and a UINT4 whose `.min` lies on a different axis from its
+`.scale`. Q5_0 / Q5_1 (no 5-bit dtype in tula) and the K-quants (two-level scales) stay exact
+F32.
 `anuk_tula_import(path, pk, T_run, cfg)` → params | 0 — open a converted file
 (strict validation, Ed25519 under `pk` required, kind/layout checked, `T_run` ≤
 the file's context; *(1.5.1)* `T_run = 0` is the file's context) and pack it
@@ -260,7 +270,8 @@ TinyLlama's (about 13 GB of memory at peak).
 ### llama persistence — `src/llama_tula.cyr` (added 1.8.1)
 File layout `hf-llama`: HF llama's tensors under HF names and `[out, in]` shapes, Wq / Wk in
 HF's half-split row order, at source precision (from GGUF: rows un-permuted, block types as
-exact F32, Q8_0 packed as INT8 + F16 `.scale` `[out, in / 32]`); `cfg` F64 [8] and `cfg.ext`
+exact F32, Q8_0 packed as INT8 + F16 `.scale` `[out, in / 32]`, and *(1.9.0)* Q4_0 / Q4_1
+as INT4 / UINT4 with the same `.scale` and Q4_1's `.min`); `cfg` F64 [8] and `cfg.ext`
 F64 [16] (descriptor slots 8..23 by meaning).
 `anuk_convert_llama_st(src_path, out_path, sk)` / `anuk_convert_llama_gg(src_path, out_path,
 sk)` → 0 | -1: write the signed file from either door.
@@ -311,7 +322,7 @@ only, so the same inputs give byte-identical files:
 | `anukulana.source.{name,bytes,format,sha256}` | checkpoint (`_src`) | the model file: basename, size, `safetensors` / `gguf` / `tula` / `unknown`, SHA-256 hex |
 | `anukulana.base.{name,bytes,format,sha256}` | adapter (`_src`) | the base checkpoint, likewise |
 | `anukulana.source.quant` *(1.6.0)* | converted model | the source GGUF's block types (`Q8_0`, or a list such as `Q4_K,Q6_K`); absent for an unquantized source |
-| `anukulana.packed` *(1.6.1)* | converted model | the block types kept packed (`Q8_0`: INT8 codes + an F16 `<name>.scale` sidecar); the rest of `source.quant` is exact F32; absent when nothing is packed |
+| `anukulana.packed` *(1.6.1)* | converted model | the block types kept packed (`Q8_0`: INT8 codes + an F16 `<name>.scale` sidecar; *(1.9.0)* `Q4_0`: INT4 + `.scale`; `Q4_1`: UINT4 + `.scale` + an F16 `<name>.min`), as a list such as `Q4_0,Q8_0`; the rest of `source.quant` is exact F32; absent when nothing is packed |
 
 The key names are part of the file layout from 1.4.0; readers must tolerate keys
 they don't know. The loaders still read the `"cfg"` tensor, not the metadata.

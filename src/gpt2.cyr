@@ -92,12 +92,17 @@ fn _gs_read(src, e, start, n, dst): i64 {
 # vector or [d0 / 32, d1] (axis 0), or [d0, d1 / 32] (axis 1); the two can't
 # coincide. Stores the axis in axis_out and returns the sidecar entry, or 0 when
 # there is none, it isn't F16, or its shape is neither.
-fn _anuk_q8_sidecar(r, e, axis_out): i64 {
+fn _anuk_q8_sidecar(r, e, axis_out): i64 { return _anuk_sidecar(r, e, ".scale", axis_out); }
+
+# The F16 sidecar `<e's name><suffix>` (".scale", or a packed Q4_1's ".min"), under
+# _anuk_q8_sidecar's shape rule. Returns it (its axis in axis_out), or 0.
+fn _anuk_sidecar(r, e, suffix, axis_out): i64 {
     var nm = tula_entry_full_name(r, e);
     var n = strlen(nm);
-    var sn = alloc(n + 8);
+    var xl = strlen(suffix);
+    var sn = alloc(n + xl + 1);
     memcpy(sn, nm, n);
-    memcpy(sn + n, ".scale", 7);
+    memcpy(sn + n, suffix, xl + 1);
     var s = tula_find_name(r, sn);
     if (s == 0) { return 0; }
     if (tula_entry_dtype(s) != TULA_DT_F16) { return 0; }
@@ -146,9 +151,61 @@ fn _anuk_q8_read(r, e, start, n, dst): i64 {
     return 0;
 }
 
+# Elements [start, start + n) of a packed Q4_0 (uns = 0) or Q4_1 (uns = 1) tensor e -> dst.
+# The codes are INT4 (Q4_0's q - 8) or UINT4 (Q4_1's q) in tula's layout, element f in
+# byte f / 2's low nibble when f is even, high when odd. Each block of 32 has an F16 scale
+# d in `<name>.scale` and, for Q4_1, an F16 minimum m in `<name>.min` of the same shape
+# (_anuk_sidecar). The values are the GGUF door's (_gg_deq_q4): code x d, and Q4_1's
+# q x d + m rounded to f32. Returns 0, or -1 without valid sidecars.
+fn _anuk_q4_read(r, e, start, n, dst, uns): i64 {
+    var axc[8];
+    var s = _anuk_sidecar(r, e, ".scale", &axc);
+    if (s == 0) { return 0 - 1; }
+    var axis = load64(&axc);
+    var mc = 0;
+    if (uns == 1) {
+        var axm[8];
+        var mn = _anuk_sidecar(r, e, ".min", &axm);
+        if ((mn == 0) || (load64(&axm) != axis)) { return 0 - 1; }
+        mc = tula_entry_data(r, mn);
+    }
+    var codes = tula_entry_data(r, e);
+    var sc = tula_entry_data(r, s);
+    var d1 = 1;
+    if (tula_entry_ndim(e) == 2) { d1 = tula_entry_dim(e, 1); }
+    var last = 0 - 1;
+    var d = 0;
+    var m = 0;
+    var k = 0;
+    while (k < n) {
+        var f = start + k;
+        var i = f / d1;
+        var j = f % d1;
+        var si = (i / 32) * d1 + j;                  # axis 0 (and a vector, d1 = 1)
+        if (axis == 1) { si = i * (d1 / 32) + j / 32; }
+        if (si != last) {
+            d = _gg_f16(sc + si * 2);
+            if (uns == 1) { m = _gg_f16(mc + si * 2); }
+            last = si;
+        }
+        var c = load8(codes + (f >> 1));
+        if ((f & 1) == 1) { c = c >> 4; }
+        c = c & 15;
+        if (uns == 0) {
+            c = c - ((c & 8) << 1);
+            store64(dst + k * 8, f64_mul(f64_from(c), d));
+        } else {
+            store64(dst + k * 8, _gg_f32r(f64_add(f64_mul(f64_from(c), d), m)));
+        }
+        k = k + 1;
+    }
+    return 0;
+}
+
 # Read elements [start, start + n) of tula entry e into dst as f64 (1.5.0): F64
 # copied, F32 / F16 / BF16 widened by the safetensors path's bulk wideners, and
-# (1.6.1) INT8 with a `.scale` sidecar decoded as packed Q8_0 (_anuk_q8_read).
+# (1.6.1) INT8 with a `.scale` sidecar decoded as packed Q8_0 (_anuk_q8_read), and INT4 /
+# UINT4 with theirs as packed Q4_0 / Q4_1 (_anuk_q4_read).
 # Returns 0, or -1 for a range outside the tensor or a dtype that isn't a float
 # weight. The payload's length is the reader's to have checked
 # (tula_validate_strict requires it to be exactly the dtype's size for the shape).
@@ -164,6 +221,8 @@ fn anuk_tula_read_f64_range(r, e, start, n, dst): i64 {
     if (dt == TULA_DT_F16) { _st_widen_f16(src + start * 2, dst, n); return 0; }
     if (dt == TULA_DT_BF16) { _st_widen_bf16(src + start * 2, dst, n); return 0; }
     if (dt == TULA_DT_INT8) { return _anuk_q8_read(r, e, start, n, dst); }
+    if (dt == TULA_DT_INT4) { return _anuk_q4_read(r, e, start, n, dst, 0); }
+    if (dt == TULA_DT_UINT4) { return _anuk_q4_read(r, e, start, n, dst, 1); }
     return 0 - 1;
 }
 

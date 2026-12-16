@@ -5,7 +5,7 @@
 > **reference binary**: it consumes tula (format), rupantara (forward), rosnet (tensors) and
 > sigil (Ed25519), and does not reinvent them.
 >
-> **Where it stands (1.8.3, 2026-12-15).** The whole charter is built and gated on the real GPT-2
+> **Where it stands (1.9.0, 2026-12-15).** The whole charter is built and gated on the real GPT-2
 > checkpoint: import (safetensors and GGUF, bit-identical across both), run, match HF
 > (`gpt2-oracle`), adapt (LoRA, QLoRA/NF4) and persist (signed tula files). All seven commands were
 > re-proven at the current pin in 1.3.0, and 1.4.0 shipped the tula 1.2–1.6 surface (checked adds,
@@ -22,9 +22,11 @@
 > through both doors, proven on SmolLM2-135M and TinyLlama-1.1B; 1.8.1 adds quantized llama
 > GGUF, LoRA/QLoRA over llama and persistence, and 1.8.2 text in, text out for llama through
 > SmolLM2's own tokenizer (see 1.8.x below). 1.8.3 catches the dependencies up (tula 1.13.0, sigil
-> 3.14.6): every output unchanged, signed files 2.6–3.8× faster. The API froze at 1.0.0.
+> 3.14.6): every output unchanged, signed files 2.6–3.8× faster. 1.9.0 keeps Q4_0 and Q4_1 packed
+> in `convert` (tula's INT4 / UINT4): a Q4_0 GPT-2 is a 73.1 MB file, not 497.8 MB. The API froze
+> at 1.0.0.
 >
-> **What is next (after 1.8.3).** The cyrius pin is 6.7.18 and the dependency tags are sigil
+> **What is next (after 1.9.0).** The cyrius pin is 6.7.18 and the dependency tags are sigil
 > **3.14.6** and tula **1.13.0** (both since 1.8.3, the dependency catch-up), rosnet 1.4.1,
 > rupantara **0.7.1** (since 1.7.0) and akshara **1.3.3** (since 1.8.2; `llama-text` needs it).
 > sigil 3.14.7 needs cyrius 6.7.21, so it moves with the pin. rupantara 0.7.x
@@ -176,14 +178,43 @@ missing is the mapping (the forward shipped in rupantara 0.7.0).
 | 1.8.g ✅ 1.8.1 | Persistence: `convert` and a `llama-load`, the extended `cfg` stored additively (layout `hf-llama`: HF names and Q/K row order at source precision, Q8_0 packed; `cfg` F64 [8] + `cfg.ext` F64 [16], slots 8..23 by meaning) |
 | 1.8.h ✅ 1.8.2 | Text: SmolLM2's tokenizer through akshara's GPT-2-format loader. Its pre-tokenizer did not match (digits split one by one first, and 21 bytes have no token), so akshara 1.3.3 gained `gpt2_tok_encode_digits` and `gpt2_tok_load_partial`; `llama-text` reads `tokenizer.json` and reproduces HF's greedy SmolLM2 id for id through both doors |
 
+## Packed 4-bit `convert` (1.9.0)
+
+**Why.** `convert` keeps Q8_0 packed (1.6.1) but writes every other block type as exact F32, so a
+Q4_0 GPT-2 is a 497.8 MB file, signed and verified at that size. tula 1.13.0 (declared since 1.8.3)
+has INT4 (ADR 0011) and UINT4 with a `.min` sidecar (ADR 0015), which answer anukulana's
+2026-11-09 request.
+
+**Governing decisions:**
+- **Q4_0 → INT4.** The code is `q − 8` (the nibble `q XOR 8`), with an F16 `<name>.scale`;
+  value = code × d.
+- **Q4_1 → UINT4.** The code is `q`, with an F16 `<name>.scale` (d) and an F16 `<name>.min` (m);
+  value = q × d + m, rounded to f32 as ggml does.
+- **Codes in HF element order, in tula's layout** (element 2k in byte k's low nibble), so a ggml
+  block's byte-j pairing of elements j and j + 16 is laid out again. The sidecars take Q8_0's
+  shapes: `[d0/32, d1]` for a transposed Conv1D weight, `[d0, d1/32]` for a row-major matrix (an
+  embedding, every llama matrix), `[d0/32]` for a vector.
+- **Scales and minimums stay F16**, as the GGUF stores them: anukulana's Q8_0 convention, which
+  ADR 0011 allows. tula's own unpack helpers take f64 scales and are not used. The reader decodes
+  with the GGUF door's arithmetic (`_gg_deq_q4`), so a converted file loads bit-identical to the
+  GGUF import.
+- **Q5_0 / Q5_1** (tula has no 5-bit dtype) **and the K-quants** (two-level scales) stay exact
+  F32.
+- **`anukulana.packed` lists every packed type.** The reader refuses an INT4 or UINT4 tensor
+  without its F16 sidecars of a valid shape, and a UINT4 whose `.scale` and `.min` shapes differ.
+
+**Bites:**
+
+| Bite | Content |
+|---|---|
+| P4.a ✅ 1.9.0 | The reader: `anuk_tula_read_f64_range` decodes INT4 + `.scale` and UINT4 + `.scale` + `.min`; hand-built files in all three shapes, and every refusal |
+| P4.b ✅ 1.9.0 | GPT-2 `convert`: Q4_0 and Q4_1 packed (both orders, and vectors); pack-order tests against the GGUF reader with a different scale and min per block; the round trip onto the GGUF import |
+| P4.c ✅ 1.9.0 | llama `convert`: the same through `_ll_spec`'s rows (HF's Q/K row order), in `llama.tcyr` |
+| P4.d ✅ 1.9.0 | Real weights: GPT-2's and SmolLM2's Q4_0 and Q4_1 converted, each reload bit-identical to its GGUF import; file sizes and convert / load times; `make` and CI coverage |
+| P4.e ✅ 1.9.0 | Docs: `api.md`'s convert section, CHANGELOG, benchmarks, registries |
+
 ## 1.x.x — later (unscheduled, demand-gated)
 
-- **Packed 4-bit data in `convert`** — unblocked: anukulana declares tula 1.13.0 since its
-  dependency catch-up (1.8.3). 1.6.1 keeps Q8_0 packed (INT8 + F16 block scales); the other
-  block types are written as exact F32, so their converted GPT-2 is 497.8 MB whatever the type.
-  tula chose sidecars: INT4 with `.scale` (ADR 0011) for Q4_0, and UINT4 with `.scale` and `.min`
-  (ADR 0015) for Q4_1, each scale kept as F16 under anukulana's convention, as for Q8_0. The
-  K-quants (two-level scales) stay exact F32.
 - **Text in, text out also gives quantization a real drift measure.** `gpt2-qgguf --fixture`
   measures argmax agreement over 48 positions, but they are integer patterns, and 38 of them have a
   top-2 margin under 1 logit. Text prompts would measure the drift properly; they exist now

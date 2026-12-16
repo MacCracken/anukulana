@@ -225,7 +225,8 @@ jobs:
       - name: Quantized llama GGUF == ggml's dequantization; drift reported
         run: make llama-qgguf LLAMA_MODEL="$LLAMA_MODEL" LLAMA_QWORK="$RUNNER_TEMP/llama-work"
 
-      # 1.8.g: convert to signed tula (both doors, Q8_0 kept packed), each reload bit-identical
+      # 1.8.g: convert to signed tula (both doors; Q8_0, and Q4_0 / Q4_1 since packed 4-bit
+      # convert, kept packed), each reload bit-identical
       # to the direct import, and llama-load on each file
       - name: llama persistence (convert + llama-load)
         run: make llama-persist LLAMA_MODEL="$LLAMA_MODEL"
@@ -379,7 +380,9 @@ jobs:
             ./build/anukulana gpt2-qgguf "$GPT2_MODEL" "$f" --fixture tests/fixtures/gpt2_oracle_v1.bin
           done
 
-      - name: Convert a Q8_0 GGUF (kept packed) and run from the converted file
+      - name: Convert the Q8_0, Q4_0 and Q4_1 GGUFs (kept packed) and run from each converted file
         run: |
-          ./build/anukulana convert "$GPT2_DIR/model-q8_0.gguf" "$RUNNER_TEMP/q8_0.tula"
-          ./build/anukulana gpt2-load "$RUNNER_TEMP/q8_0.tula"
+          for q in q8_0 q4_0 q4_1; do
+            ./build/anukulana convert "$GPT2_DIR/model-$q.gguf" "$RUNNER_TEMP/$q.tula"
+            ./build/anukulana gpt2-load "$RUNNER_TEMP/$q.tula"
+          done
