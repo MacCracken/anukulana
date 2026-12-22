@@ -1,9 +1,12 @@
 # anukulana — Current State
 
-> **Last refresh**: 2026-12-16 (1.10.0) | **Cadence**: every release.
+> **Last refresh**: 2026-12-21 (1.10.1) | **Cadence**: every release.
 > `CLAUDE.md` is preferences/process; this file is volatile state.
 
 ## Version
+
+**1.10.1 — 2026-12-21 (cyrius 6.7.24, sigil 3.14.10).** No source change. Real-checkpoint output is
+byte-identical to 1.10.0's on x86_64, the signed files included. Suite: **986**, unchanged.
 
 **1.10.0 — 2026-12-16 (quantization drift on text).**
 - **What changed:** `gpt2-qgguf` / `llama-qgguf --text <fixture.tsv>` (`anuk_text_drift`,
@@ -170,7 +173,7 @@ Import hot paths 1.4–2.4× faster, bit-identical. Suite **219** (was 139), gre
 plain, `--bounds` and `--aarch64`; 15/15 mutants killed.
 
 **1.1.2 → 1.2.1 (2026-08-18 → 2026-11-09): toolchain and dependency realigns.**
-6.3.31 → 6.5.27 → 6.6.2 → 6.6.20 → 6.7.9 (git-first deps) → 6.7.18, each with
+6.3.31 → 6.5.27 → 6.6.2 → 6.6.20 → 6.7.9 (git-first deps) → 6.7.18 → 6.7.24, each with
 its dependency set; 1.2.1 added rupantara's `ru_cfg_check` at every config built
 from a file (a `head_count = 0` GGUF crashed with SIGFPE through 1.2.0). See the
 CHANGELOG for each step.
@@ -247,7 +250,8 @@ Suite **219** (1.2.2); lint/fmt/vet/doc clean. Every version since 0.1.0 is in t
 
 ## Toolchain
 
-Cyrius pin and dependency tags: see `cyrius.cyml` (1.2.2: cyrius 6.7.18 with sigil
+Cyrius pin and dependency tags: see `cyrius.cyml` (1.10.1: cyrius 6.7.24 with sigil
+3.14.10; 1.2.2: cyrius 6.7.18 with sigil
 3.13.15, tula 1.6.1, rosnet 1.4.1, rupantara 0.5.3; tyche 1.2.2 transitively;
 1.5.1 moves rupantara to 0.6.1).
 Since 6.7.6 every build resolves the tags (git first); the `path = "../x"` lines
@@ -274,7 +278,7 @@ CHANGELOG.
   2026-11-09 audit filed. 1.5.1 imports at the full context (`T_run = 0`)
   and runs short windows on its variable-length `ru_model_fwd_n`, so nothing is
   repacked per run length.
-- **rosnet 1.4.1 / sigil 3.14.6** (sigil since 1.8.3) — consumed (tensors / Ed25519 and SHA-512).
+- **rosnet 1.4.1 / sigil 3.14.10** (sigil 3.14.6 from 1.8.3) — consumed (tensors / Ed25519 and SHA-512).
 - **akshara 1.3.3** — wired since 1.6.2 (its GPT-2 profile, `dist/akshara-gpt2.cyr`) for
   `gpt2-text`; 1.3.3 (since 1.8.2) adds SmolLM2's tokenizer for `llama-text`. The logits
   oracles still use integer token patterns.

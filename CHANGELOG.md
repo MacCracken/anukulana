@@ -6,6 +6,19 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-21
+
+### Changed
+
+- **Toolchain: cyrius `6.7.18` → `6.7.24`**, the last 6.7.x release, and **sigil `3.14.6` → `3.14.10`**,
+  its latest release. No source change; `cyrius.lock` is regenerated. The binary is 471,984 bytes
+  (1,016,400).
+  - **Real-checkpoint output is byte-identical on x86_64**, 6.7.18 against 6.7.24: `fidelity`,
+    `text-gate`, `llama-fidelity`, `llama-cross`, `llama-text`, `llama-persist` with the five signed
+    files it writes, and `llama-adapt`. `tinyllama-fidelity` passes on 6.7.24.
+  - The suites pass on x86_64, with `--bounds`, and under qemu-aarch64.
+  - ⚠ On aarch64, logits can move in their last bits: cyrius 6.7.21 made its `f64_exp` more accurate.
+
 ## [1.10.0] - 2026-12-16
 
 Quantization drift on text: `gpt2-qgguf` and `llama-qgguf` take `--text <fixture.tsv>` and measure

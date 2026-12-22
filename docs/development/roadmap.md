@@ -5,7 +5,7 @@
 > **reference binary**: it consumes tula (format), rupantara (forward), rosnet (tensors) and
 > sigil (Ed25519), and does not reinvent them.
 >
-> **Where it stands (1.10.0, 2026-12-16).** The whole charter is built and gated on the real GPT-2
+> **Where it stands (1.10.1, 2026-12-21).** The whole charter is built and gated on the real GPT-2
 > checkpoint: import (safetensors and GGUF, bit-identical across both), run, match HF
 > (`gpt2-oracle`), adapt (LoRA, QLoRA/NF4) and persist (signed tula files). All seven commands were
 > re-proven at the current pin in 1.3.0, and 1.4.0 shipped the tula 1.2–1.6 surface (checked adds,
@@ -27,10 +27,10 @@
 > quantization drift on real text (`qgguf --text`): a token flips almost only where the unquantized
 > model was already unsure. The API froze at 1.0.0.
 >
-> **What is next (after 1.10.0).** The cyrius pin is 6.7.18 and the dependency tags are sigil
-> **3.14.6** and tula **1.13.0** (both since 1.8.3, the dependency catch-up), rosnet 1.4.1,
+> **What is next (after 1.10.1).** The cyrius pin is 6.7.24 and the dependency tags are sigil
+> **3.14.10** (both since 1.10.1), tula **1.13.0** (since 1.8.3), rosnet 1.4.1,
 > rupantara **0.7.1** (since 1.7.0) and akshara **1.3.3** (since 1.8.2; `llama-text` needs it).
-> sigil 3.14.7 needs cyrius 6.7.21, so it moves with the pin. rupantara 0.7.x
+> rupantara 0.7.x
 > shipped on 2026-12-15, and it moved the llama-class block ahead of its 1.0, so neither numbered
 > line waits on rupantara any more:
 >
