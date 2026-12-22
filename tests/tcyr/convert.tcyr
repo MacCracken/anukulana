@@ -144,6 +144,39 @@ fn test_convert_doors(): i64 {
     return 0;
 }
 
+# Rebuild test_convert_doors' converted file with cfg[slot] = v, sign it and load it.
+# Returns 1 if it loaded, else 0; with want_ext, returns ru_cfg_ext of the cfg it left.
+fn _cv_recfg_load(sk, pk, slot, v, want_ext): i64 {
+    var r = tula_read_file("/tmp/anuk_cv_st.tula");
+    var b = tula_builder_new();
+    var i = 0;
+    while (i < tula_count(r)) {
+        var e = tula_entry(r, i);
+        var d = tula_entry_data(r, e);
+        var nd = tula_entry_ndim(e);
+        var dims = t_alloc(nd);
+        var k = 0;
+        while (k < nd) { store64(dims + k * 8, tula_entry_dim(e, k)); k = k + 1; }
+        if (streq(tula_entry_name(e), "cfg") == 1) {
+            var cv = t_alloc(8);
+            k = 0;
+            while (k < 8) { store64(cv + k * 8, load64(d + k * 8)); k = k + 1; }
+            store64(cv + slot * 8, f64_from(v));
+            d = cv;
+        }
+        tula_builder_add_checked(b, tula_entry_name(e), tula_entry_dtype(e), dims, nd, d, tula_entry_data_len(e));
+        i = i + 1;
+    }
+    tula_builder_set_meta(b, "anukulana.kind", "model");
+    tula_builder_set_meta(b, "anukulana.layout", "hf-gpt2");
+    tula_builder_write_file_signed(b, "/tmp/anuk_cv_recfg.tula", sk);
+    var cfg = t_alloc(24);   # 192 zeroed bytes, so a regression fails here instead of crashing
+    var p = anuk_tula_import("/tmp/anuk_cv_recfg.tula", pk, 4, cfg);
+    if (want_ext == 1) { return ru_cfg_ext(cfg); }
+    if (p == 0) { return 0; }
+    return 1;
+}
+
 fn test_convert_rejects(): i64 {
     var sk = alloc(64);
     var pk = alloc(32);
@@ -184,6 +217,16 @@ fn test_convert_rejects(): i64 {
     tula_builder_write_file_signed(b2, "/tmp/anuk_cv_misshapen.tula", sk);
     assert_eq(anuk_tula_import("/tmp/anuk_cv_misshapen.tula", pk, 4, cfg2), 0,
       "a signed model with a misshapen tensor is rejected");
+    # 1.10.2: complete, correctly signed models, one cfg slot changed. Through rupantara 0.7.1
+    # its extended-form marker in the bias slot turned the caller's 64-byte cfg into the
+    # 192-byte form. Through 1.10.1 a bias of 0 crashed the load, and nkv != nh loaded with K
+    # and V overlapping.
+    assert_eq(_cv_recfg_load(sk, pk, 7, 1, 0), 1, "the rebuilt file loads with its own cfg");
+    assert_eq(_cv_recfg_load(sk, pk, 7, 353617790465, 0), 0, "the extended marker + 1 is rejected");
+    assert_eq(_cv_recfg_load(sk, pk, 7, 353617790464, 0), 0, "the extended marker is rejected");
+    assert_eq(_cv_recfg_load(sk, pk, 7, 353617790465, 1), 0, "the cfg stays the plain 64-byte form");
+    assert_eq(_cv_recfg_load(sk, pk, 7, 0, 0), 0, "a bias of 0 is rejected");
+    assert_eq(_cv_recfg_load(sk, pk, 4, 1, 0), 0, "nkv != nh is rejected");
     # convert refuses a source the importer would refuse
     assert_eq(anuk_convert_safetensors("/tmp/anuk_cv_no_such.safetensors", 2, "/tmp/anuk_cv_x.tula", sk), 0 - 1,
       "a missing source fails the convert");

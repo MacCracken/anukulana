@@ -6,6 +6,40 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
+## [1.10.2] - 2026-12-21
+
+Onto rupantara 1.0.0, whose surface is frozen, with three malformed-file fixes in the converted-model
+loader.
+
+### Security
+
+The file must be signed by the key the reader checks. Without `--pk`, `gpt2-load` checks the demo key,
+whose seed is in the source, so anyone could sign such a file.
+
+- **A `cfg` tensor could make the loaders read up to 128 bytes past a 64-byte config.** A bias slot
+  carrying rupantara's extended-form marker turned the descriptor into the 192-byte form. Affected:
+  `gpt2-load` (`anuk_tula_import`) and the library's `anuk_nf4_load`, 1.7.0 through 1.10.1. No command
+  loads a foreign NF4 checkpoint, and the llama loader was not affected. rupantara 1.0.0 stores such a
+  value as one its check rejects.
+- **A `cfg` bias of 0 crashed `gpt2-load`** (SIGSEGV), 1.5.0 through 1.10.1. It is a config rupantara
+  can run, but the GPT-2 mapping then wrote the file's biases to address 0. `anuk_tula_import` now
+  requires them, as every converted file declares.
+
+### Fixed
+
+- **`nkv != nh` in a converted file's `cfg` loaded silently wrong weights:** K and V overlapped.
+  `anuk_tula_import` now refuses it.
+
+### Changed
+
+- **`[deps.rupantara]` 0.7.1 → 1.0.0.** Real-checkpoint output is byte-identical to 1.10.1's on x86_64.
+  Signed files differ only in the version they record and the signature over it.
+
+### Tests
+
+- Both loaders refuse the marker and leave the caller's config in its plain form, and `convert` rebuilds
+  a complete signed model to check each refusal (+8 assertions, 994).
+
 ## [1.10.1] - 2026-12-21
 
 ### Changed

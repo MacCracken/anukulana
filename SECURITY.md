@@ -51,7 +51,8 @@ their defenses:
    validator (exact payload sizes, no duplicate names) and require every tensor
    to have exactly its layout's dtype and shape before reading it — a signature
    proves who wrote a file, not that it is well-formed. Key management is the
-   caller's (per tula's charter); the demos use ephemeral keys.
+   caller's (per tula's charter); the demos use a fixed demo key whose seed is in
+   the source, which proves integrity only (item 7).
    `anuk_sk_load` *(1.2.2)* accepts only an exact 64-byte seed‖pk whose public
    half is derived from its seed. *(1.4.0)* Files carry signed metadata
    (provenance: the source model's SHA-256, and for an adapter its base
@@ -73,6 +74,18 @@ their defenses:
    checked: `head_count = 0`, or `nh = 0` in a correctly signed checkpoint,
    divided by zero inside `ru_params_count` (SIGFPE). Gated in
    `tests/tcyr/gguf.tcyr`, `gpt2.tcyr` and `nf4_store.tcyr`.
+   *(1.10.2)* **The bias slot of a signed file's `cfg` got two faults past it:**
+   - **rupantara's extended-form marker** (1.7.0 through 1.10.1) made the caller's
+     64-byte descriptor read as the 192-byte form, up to 128 bytes past its end, in
+     `anuk_tula_import` (`gpt2-load`) and `anuk_nf4_load` (no command loads a foreign
+     NF4 file). rupantara 1.0.0 rejects it.
+   - **a bias of 0** (1.5.0 through 1.10.1) is a config rupantara can run but not a
+     GPT-2, and `anuk_tula_import` wrote the file's biases to address 0 (SIGSEGV).
+     It now requires biases, and one K/V head per head: `nkv != nh` loaded with K and
+     V overlapping.
+
+   Without `--pk`, `gpt2-load` checks the demo key, whose seed is in the source, so
+   anyone could sign such a file. Gated in `convert.tcyr` and `nf4_store.tcyr`.
 7. **Converted model files** (added 1.5.0). `anuk_tula_import` treats a converted
    file like every other signed input: tula's strict validator, then the Ed25519
    signature (`tula_verify_required` — an unsigned file is rejected), then the

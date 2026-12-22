@@ -1,9 +1,18 @@
 # anukulana — Current State
 
-> **Last refresh**: 2026-12-21 (1.10.1) | **Cadence**: every release.
+> **Last refresh**: 2026-12-21 (1.10.2) | **Cadence**: every release.
 > `CLAUDE.md` is preferences/process; this file is volatile state.
 
 ## Version
+
+**1.10.2 — 2026-12-21 (rupantara 1.0.0, malformed-file fixes).**
+- **What changed:** `[deps.rupantara]` 0.7.1 → 1.0.0. `anuk_tula_import` refuses a converted GPT-2
+  file whose `cfg` has no biases or `nkv != nh`.
+- **Closed:** a read past the 64-byte config and a crash on a bias of 0, both from a signed file's
+  `cfg` tensor (`SECURITY.md`, item 6).
+- **Same results:** real-checkpoint output is byte-identical to 1.10.1's on x86_64. Signed files
+  differ only in the version they record and the signature over it.
+- **Suite:** **994** on x86_64, with `--bounds`, and under qemu-aarch64 (+8).
 
 **1.10.1 — 2026-12-21 (cyrius 6.7.24, sigil 3.14.10).** No source change. Real-checkpoint output is
 byte-identical to 1.10.0's on x86_64, the signed files included. Suite: **986**, unchanged.
@@ -250,8 +259,8 @@ Suite **219** (1.2.2); lint/fmt/vet/doc clean. Every version since 0.1.0 is in t
 
 ## Toolchain
 
-Cyrius pin and dependency tags: see `cyrius.cyml` (1.10.1: cyrius 6.7.24 with sigil
-3.14.10; 1.2.2: cyrius 6.7.18 with sigil
+Cyrius pin and dependency tags: see `cyrius.cyml` (1.10.2: cyrius 6.7.24 with sigil
+3.14.10 and rupantara 1.0.0; 1.2.2: cyrius 6.7.18 with sigil
 3.13.15, tula 1.6.1, rosnet 1.4.1, rupantara 0.5.3; tyche 1.2.2 transitively;
 1.5.1 moves rupantara to 0.6.1).
 Since 6.7.6 every build resolves the tags (git first); the `path = "../x"` lines
@@ -271,7 +280,7 @@ CHANGELOG.
 - **tula 1.13.0** (since 1.8.3; format v1 frozen) — anukulana **M1 DONE** (consumed); 1.2.2 uses
   its strict validator on every signed file it reads. Its INT4 (ADR 0011) and UINT4 (ADR 0015)
   answer anukulana's sidecar request; 1.9.0's packed 4-bit `convert` uses them.
-- **rupantara 0.7.1** (1.7.0; 0.6.1 from 1.5.1, 0.5.3 through 1.5.0) (forward + KV-cache
+- **rupantara 1.0.0** (1.10.2; 0.7.1 from 1.7.0, 0.6.1 from 1.5.1, 0.5.3 through 1.5.0) (forward + KV-cache
   decode, validated entries) — consumed by the import path; **M2 DONE** on it. 1.7.0 calls only
   its public layout names. 1.2.2
   decodes on its allocation-free `_s` entries, closing the cross-repo item its
@@ -288,8 +297,8 @@ CHANGELOG.
 1.8.0 imports the llama architecture through both doors; 1.8.1 adds quantized llama GGUF, LoRA /
 QLoRA over llama, and persistence; 1.8.2 adds text through SmolLM2's tokenizer, which closes the
 planned 1.8.x bites; 1.8.3 catches the dependencies up; 1.9.0 keeps Q4_0 and Q4_1 packed in
-`convert`; 1.10.0 measures quantization drift on text. Left in **1.7.x**: be
-rupantara's 1.0 consumer gate on its `1.0.0-rc.N` tags (its 0.8.x). anukulana's own 1.x.x work is
+`convert`; 1.10.0 measures quantization drift on text; 1.10.2 moves onto rupantara 1.0.0, which
+closes **1.7.x**. anukulana's own 1.x.x work is
 unblocked too: the
 bit-identical `lora_adam` hoist, duplicate-name detection in safetensors headers, and telling a
 failed write apart from a misshapen tensor in `convert`'s error. Every request filed with other

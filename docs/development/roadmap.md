@@ -5,7 +5,7 @@
 > **reference binary**: it consumes tula (format), rupantara (forward), rosnet (tensors) and
 > sigil (Ed25519), and does not reinvent them.
 >
-> **Where it stands (1.10.1, 2026-12-21).** The whole charter is built and gated on the real GPT-2
+> **Where it stands (1.10.2, 2026-12-21).** The whole charter is built and gated on the real GPT-2
 > checkpoint: import (safetensors and GGUF, bit-identical across both), run, match HF
 > (`gpt2-oracle`), adapt (LoRA, QLoRA/NF4) and persist (signed tula files). All seven commands were
 > re-proven at the current pin in 1.3.0, and 1.4.0 shipped the tula 1.2–1.6 surface (checked adds,
@@ -25,18 +25,18 @@
 > 3.14.6): every output unchanged, signed files 2.6–3.8× faster. 1.9.0 keeps Q4_0 and Q4_1 packed
 > in `convert` (tula's INT4 / UINT4): a Q4_0 GPT-2 is a 73.1 MB file, not 497.8 MB. 1.10.0 measures
 > quantization drift on real text (`qgguf --text`): a token flips almost only where the unquantized
-> model was already unsure. The API froze at 1.0.0.
+> model was already unsure. 1.10.2 moves onto rupantara 1.0.0, whose surface is frozen. The API froze
+> at 1.0.0.
 >
-> **What is next (after 1.10.1).** The cyrius pin is 6.7.24 and the dependency tags are sigil
+> **What is next (after 1.10.2).** The cyrius pin is 6.7.24 and the dependency tags are sigil
 > **3.14.10** (both since 1.10.1), tula **1.13.0** (since 1.8.3), rosnet 1.4.1,
-> rupantara **0.7.1** (since 1.7.0) and akshara **1.3.3** (since 1.8.2; `llama-text` needs it).
+> rupantara **1.0.0** (since 1.10.2) and akshara **1.3.3** (since 1.8.2; `llama-text` needs it).
 > rupantara 0.7.x
 > shipped on 2026-12-15, and it moved the llama-class block ahead of its 1.0, so neither numbered
 > line waits on rupantara any more:
 >
 > 1. **1.7.x, onto rupantara 0.7 → 1.0.** The move onto 0.7.1 and its public layout names shipped
->    in 1.7.0. What is left is to be rupantara's 1.0 consumer gate when it tags `1.0.0-rc.N` (its
->    0.8.x).
+>    in 1.7.0, and the move onto 1.0.0 in 1.10.2. This line is done.
 > 2. **1.8.x, the llama architecture.** Both doors shipped in 1.8.0 (bites 1.8.a to 1.8.d), and
 >    quantized GGUF, LoRA/QLoRA and persistence in 1.8.1 (1.8.e to 1.8.g), and text through
 >    SmolLM2's tokenizer (`llama-text`) in 1.8.2 (1.8.h). That closes the planned 1.8.x bites.
@@ -89,7 +89,7 @@
 
 ## 1.7.x — onto rupantara 0.7 → 1.0
 
-rupantara's 0.7.x settled the API shape its 1.0 freeze will lock. It shipped on 2026-12-15 (0.7.1),
+rupantara's 0.7.x settled the API shape its 1.0.0 froze. It shipped on 2026-12-15 (0.7.1),
 with ADRs 0005–0009 accepted. Each item lands in whichever anukulana minor is current when it is done.
 
 - ✅ **The move onto 0.7.1** (shipped in 1.7.0, 2026-12-15). `[deps.rupantara]` 0.6.1 → 0.7.1. Every
@@ -113,11 +113,8 @@ with ADRs 0005–0009 accepted. Each item lands in whichever anukulana minor is 
   and `ru_model_fwd_row` stay in rupantara's 1.x surface as the one-shot convenience.
   `gpt2-oracle` (3 calls) and `gpt2-cross` (2) call them a bounded number of times, the case
   ADR 0007 keeps them for.
-- **Be rupantara's 1.0 consumer gate.** Run the fidelity gate and `gpt2-tula` against each
-  `1.0.0-rc.N` (rupantara's 1.0 criterion: "≥1 downstream consumer green on a real model"). The rc
-  tags are rupantara's 0.8.x.
-- **Acceptance:** anukulana is green on rupantara's release candidate, and each consumer change that
-  rupantara's 0.7.x asks for ships in the anukulana release that adopts it.
+- ✅ **rupantara's 1.0 consumer gate** (met before its 1.0.0 cut; there was no release candidate).
+  GPT-2, SmolLM2 and TinyLlama ran green on the exact 1.0.0 bundle, and 1.10.2 adopts it.
 
 ## 1.8.x — llama-architecture import (unblocked 2026-12-15)
 
@@ -305,15 +302,14 @@ additive path. Nothing here is scheduled.
 - **Dependencies** (all released; tags in `cyrius.cyml`): tula · rupantara · rosnet · sigil ·
   akshara (its GPT-2 profile, for `gpt2-text`) · stdlib bayan / math / ganita / unicode.
 - **Upstream gates on this plan:**
-  - rupantara 0.8 / 1.0, its release candidates (1.7.x); 0.7 is met (0.7.1, 2026-12-15);
+  - ~~rupantara 0.7 → 1.0 (1.7.x)~~: met (0.7.1 in 1.7.0, 1.0.0 in 1.10.2);
   - ~~rupantara's architecture breadth, after its 1.0 (1.8.x)~~: met early, in 0.7.0;
   - tula 1.8 int4 (1.x.x, the 4-bit half of `convert`);
   - rosnet, quantized linears (1.x.x).
 
   Larger models will want rosnet's mabda GPU profile (deferred).
 - **Outstanding cross-repo asks addressed to anukulana:**
-  - rupantara: be its 1.0 consumer gate (1.7.x).
-  - Met: rupantara's "drop the repack" (1.5.1, on 0.6.1). Also 1.2.2's decode on
+  - Met: rupantara's 1.0 consumer gate (1.10.2). Its "drop the repack" (1.5.1, on 0.6.1). Also 1.2.2's decode on
     `ru_model_fwd_row_s` with `RU_ERR_*` checked, and the move off rupantara 0.4.2.
   - Met: tula's two asks. The real-weights gate runs in CI (`realweights.yml`, 1.3.0, green on
     GitHub), and its 1.2–1.6 calls are adopted (1.4.0).

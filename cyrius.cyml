@@ -86,8 +86,8 @@ modules = ["dist/tula.cyr"]
 
 # rosnet — f64 tensors + BLAS-1 + matmul (linear_fwd/linear_bwd, t_alloc/…). M2
 # runs the imported model's forward through it (via rupantara) + LoRA linears.
-# 1.4.1 is rosnet's latest tag, built against cyrius 6.7.18 (pulls tyche
-# 1.2.2), and the one rupantara 0.5.3 pins.
+# 1.4.1 is built against cyrius 6.7.18 (pulls tyche
+# 1.2.2), and the one rupantara 1.0.0 pins.
 [deps.rosnet]
 git = "https://github.com/MacCracken/rosnet.git"
 path = "../rosnet"
@@ -97,8 +97,7 @@ modules = ["dist/rosnet.cyr"]
 # rupantara — the sovereign transformer FORWARD (ru_model_fwd). M2 maps an
 # imported GPT-2 checkpoint onto rupantara's packed layout and runs it. CPU-only
 # (no mabda/gpu). rosnet MUST be included before rupantara (rupantara calls it).
-# 0.6.1 is rupantara's latest tag, built against cyrius 6.7.18. 0.6.0's variable-length
-# forward (ru_model_fwd_n / _n_s) lets one full-context import serve every run length,
+# 0.6.0's variable-length forward (ru_model_fwd_n / _n_s, taken at 0.6.1) lets one full-context import serve every run length,
 # so the importers no longer have to repack per T_run (1.5.1).
 # `0.6.1` → `0.7.1` (roadmap 1.7.x): 0.7.x settles the API shape rupantara's 1.0 freezes —
 # ADR 0005 keeps the 8-slot descriptor anukulana stores, beside an opt-in 24-slot extended
@@ -106,10 +105,13 @@ modules = ["dist/rosnet.cyr"]
 # names, with the underscore ones kept as aliases through 1.x; ADR 0007 keeps the
 # allocating entries. Every existing output is unchanged (rupantara ADR 0009), and none
 # of its new names collides with anukulana or its other deps.
+# `0.7.1` → `1.0.0`: the surface is frozen (rupantara STABILITY.md), and a descriptor filled
+# from a file can no longer turn into the 24-slot form and be read past its 64 bytes. Every
+# output on valid input keeps its bits.
 [deps.rupantara]
 git = "https://github.com/MacCracken/rupantara.git"
 path = "../rupantara"
-tag = "0.7.1"
+tag = "1.0.0"
 modules = ["dist/rupantara.cyr"]
 
 # akshara — the tokenizer. Only its pretrained-GPT-2 profile (dist/akshara-gpt2.cyr,

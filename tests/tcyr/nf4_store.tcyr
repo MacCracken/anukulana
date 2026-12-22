@@ -229,6 +229,7 @@ fn _mf_ckpt(sk, path, mode): i64 {
     store64(cfgv, f64_from(600)); store64(cfgv + 8, f64_from(32)); store64(cfgv + 16, f64_from(2));
     store64(cfgv + 24, f64_from(1)); store64(cfgv + 32, f64_from(1)); store64(cfgv + 40, f64_from(1));
     store64(cfgv + 48, f64_from(128)); store64(cfgv + 56, f64_from(1));
+    if (mode == 4) { store64(cfgv + 56, f64_from(353617790465)); }   # rupantara's extended marker + 1
     var b = tula_builder_new();
     if (mode == 2) { tula_builder_add(b, "cfg", TULA_DT_INT8, _nfs_shp1(64), 1, cfgv, 64); }
     else { tula_builder_add(b, "cfg", TULA_DT_F64, _nfs_shp1(8), 1, cfgv, 64); }
@@ -241,6 +242,21 @@ fn _mf_ckpt(sk, path, mode): i64 {
     if (mode == 1) { tula_builder_add(b, "base.nf4.scale.sup", TULA_DT_F64, _nfs_shp1(1), 1, t_alloc(1), 8); }
     else { tula_builder_add(b, "base.nf4.scale.sup", TULA_DT_F64, _nfs_shp1(2), 1, t_alloc(2), 16); }
     return _mf_write(b, sk, path);
+}
+
+# 1.10.2: a signed checkpoint whose bias slot carries rupantara's extended-form marker is
+# refused, and the caller's 64-byte cfg stays the plain form. Through rupantara 0.7.1 the load
+# succeeded with a cfg that every later reader took for the 192-byte form.
+fn test_ext_marker_rejected(): i64 {
+    var sk = alloc(64);
+    var pk = alloc(32);
+    _mf_keys(sk, pk);
+    var path = "/tmp/anuk_nf4_store_extcfg.tula";
+    _mf_ckpt(sk, path, 4);
+    var cfg = t_alloc(24);   # 192 zeroed bytes, so a regression fails here instead of crashing
+    assert_eq(anuk_nf4_load(path, pk, cfg), 0, "signed checkpoint with the extended marker REJECTED");
+    assert_eq(ru_cfg_ext(cfg), 0, "its cfg stays the plain 64-byte form");
+    return 0;
 }
 
 # 1.2.2: signed files are read only if every tensor is exactly what the layout
@@ -384,6 +400,7 @@ fn main(): i64 {
     test_store();
     test_sk_load();
     test_bad_cfg_rejected();
+    test_ext_marker_rejected();
     test_malformed_files();
     test_sk_file_checks();
     test_metadata();

@@ -201,7 +201,8 @@ its F16 sidecars of a valid shape, and a UINT4 whose `.min` lies on a different 
 F32.
 `anuk_tula_import(path, pk, T_run, cfg)` → params | 0 — open a converted file
 (strict validation, Ed25519 under `pk` required, kind/layout checked, `T_run` ≤
-the file's context; *(1.5.1)* `T_run = 0` is the file's context) and pack it
+the file's context; *(1.5.1)* `T_run = 0` is the file's context; *(1.10.2)* its config
+must be GPT-2's: attention biases, and `nkv = nh`) and pack it
 through the same mapping as the safetensors door, so it lands bit-identical to the
 direct import. `anuk_hf_n_head(text, fallback)`
 (`n_head` from a `config.json` text). The pack's tensor source is shared:

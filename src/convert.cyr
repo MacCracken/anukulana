@@ -575,6 +575,13 @@ fn _cv_load(r, pk, T_run, cfg): i64 {
       f64_to(load64(cv + 24)), f64_to(load64(cv + 32)), f64_to(load64(cv + 40)),
       f64_to(load64(cv + 48)), f64_to(load64(cv + 56)));
     if (ru_cfg_check(cfg) != RU_OK()) { _anuk_eput("tula-import: bad cfg\n"); return 0; }
+    # rupantara can run more than GPT-2 is. The mapping below writes GPT-2's four attention
+    # biases and C-wide K and V, as every converted file declares; without the first a bias
+    # address is 0, and without the second K and V overlap (1.10.2).
+    if ((ru_cfg_bias(cfg) != 1) || (ru_cfg_nkv(cfg) != ru_cfg_nh(cfg))) {
+        _anuk_eput("tula-import: bad cfg (GPT-2 has attention biases and one K/V head per head)\n");
+        return 0;
+    }
     var np = ru_params_count(cfg);
     var params = mmap_anon(np * 8);
     if (params == 0) { return 0; }
