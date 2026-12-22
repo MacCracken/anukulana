@@ -3,7 +3,7 @@ include "src/lib.cyr"
 include "lib/assert.cyr"
 
 fn test_version() {
-    assert_eq(anukulana_version(), 11002, "version 1.10.2 packs to 11002");
+    assert_eq(anukulana_version(), 11003, "version 1.10.3 packs to 11003");
     return 0;
 }
 

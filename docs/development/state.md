@@ -1,9 +1,19 @@
 # anukulana — Current State
 
-> **Last refresh**: 2026-12-21 (1.10.2) | **Cadence**: every release.
+> **Last refresh**: 2026-12-22 (1.10.3) | **Cadence**: every release.
 > `CLAUDE.md` is preferences/process; this file is volatile state.
 
 ## Version
+
+**1.10.3 — 2026-12-22 (malformed files, safe outputs, a faster training step).**
+- **Refused now:** GGUF files with duplicate names or nested arrays, files of any format holding more
+  blocks than they declare, a GPT-2 safetensors file that disagrees with its `config.json`'s `n_layer`,
+  and outputs that would replace an input or the operator key.
+- **`convert`** names the reason, and the tensor or path, for every failure.
+- **Training step:** 20.3–20.8 ms → 17.0–17.6 ms, bit-identical (`docs/benchmarks.md`).
+- **Same results:** real-checkpoint output is byte-identical to 1.10.2's on x86_64. Signed files
+  differ only in the version they record and the signature over it.
+- **Suite:** **1,129** on x86_64, with `--bounds`, and under qemu-aarch64 (+135).
 
 **1.10.2 — 2026-12-21 (rupantara 1.0.0, malformed-file fixes).**
 - **What changed:** `[deps.rupantara]` 0.7.1 → 1.0.0. `anuk_tula_import` refuses a converted GPT-2
@@ -298,12 +308,9 @@ CHANGELOG.
 QLoRA over llama, and persistence; 1.8.2 adds text through SmolLM2's tokenizer, which closes the
 planned 1.8.x bites; 1.8.3 catches the dependencies up; 1.9.0 keeps Q4_0 and Q4_1 packed in
 `convert`; 1.10.0 measures quantization drift on text; 1.10.2 moves onto rupantara 1.0.0, which
-closes **1.7.x**. anukulana's own 1.x.x work is
-unblocked too: the
-bit-identical `lora_adam` hoist, duplicate-name detection in safetensors headers, and telling a
-failed write apart from a misshapen tensor in `convert`'s error. Every request filed with other
-repos on
-2026-11-09 is resolved: rupantara's two (the softmax `exp` cost, the 29 layout helpers), akshara's (a
-pretrained GPT-2 vocabulary), sigil's (SHA-512 speed, sigil 3.14.0, taken in 1.8.3) and tula's (the
-INT8 scale sidecar, answered by its ADRs 0011 and 0015). See
-[`roadmap.md`](roadmap.md).
+closes **1.7.x**; 1.10.3 has GGUF files with duplicate names or nested arrays refused, files holding
+more blocks than they declare refused, outputs that would replace an input refused, `convert`'s reasons,
+and a packed training step. Every request filed with other repos on 2026-11-09 is resolved: rupantara's
+two (the softmax `exp` cost, the 29 layout helpers), akshara's (a pretrained GPT-2 vocabulary), sigil's
+(SHA-512 speed, sigil 3.14.0, taken in 1.8.3) and tula's (the INT8 scale sidecar, answered by its ADRs
+0011 and 0015). See [`roadmap.md`](roadmap.md).

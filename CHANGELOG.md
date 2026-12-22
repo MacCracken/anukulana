@@ -6,6 +6,66 @@ moving, no API freeze until v1.0).
 
 ## [Unreleased]
 
+## [1.10.3] - 2026-12-22
+
+Hostile and mis-declared model files are refused, no command replaces its own input, `convert` says why it
+failed, and head-adapter training is faster. Files that load give the same output as in 1.10.2, byte for
+byte.
+
+### Security
+
+Both are in the GGUF reader (`gg_open`), which reads untrusted files, and both are how ggml's own reader
+behaves.
+
+- **An array nested inside an array is refused.** Each level was one level of recursion, so a 720 KB file
+  with 60,000 of them overflowed the stack and crashed every GGUF command, 1.1.0 through 1.10.2.
+- **Two tensors, or two metadata keys, of one name are refused.** Before, the first one won, silently: a
+  GPT-2 file with a second `blk.0.ffn_up.weight` placed first loaded another tensor's weights, and a
+  second `gpt2.attention.head_count` placed first set the head count. Another reader can take the other
+  copy, so one file could be two models. The names are sorted, so the reader's cap of 65,536 costs
+  n log n comparisons.
+- **Safetensors headers were already covered, and now have a test.** The JSON parser refuses a repeated
+  key, at any depth and through escapes (bayan 1.11.1, in the cyrius stdlib since 6.7.18, so here since
+  1.2.1). The roadmap still listed it as open.
+
+### Fixed
+
+- **A command could replace its own input.** An output is renamed over its path, and nothing compared the
+  paths. Each of these is now refused with nothing written, however the paths are spelled:
+  - `convert <model> <model>` replaced the model with the converted file.
+  - `gpt2-tula` with the model as either output did too, with a 4-bit checkpoint or an adapter, and
+    reported PASS.
+  - `--sk <key>` with the key file as an output destroyed the operator's secret key (`convert` and
+    `gpt2-tula`).
+  - `convert` onto the `config.json` beside the model, which it reads.
+  - `gpt2-tula` with one path for both outputs kept only the adapter.
+- **A file holding more blocks than the importer counted loaded as a shorter model.** The rest were dropped
+  without a word, and `convert` signed the result. Each of these is now refused, by every command that reads
+  the format; llama.cpp refuses such a GGUF too:
+  - a GPT-2 safetensors file missing a block's `ln_1.weight`, the tensor blocks are counted by;
+  - a GPT-2 or llama GGUF whose `block_count` is lower than the blocks it holds;
+  - a llama safetensors file whose `config.json` gives a lower `num_hidden_layers`;
+  - a GPT-2 safetensors file whose blocks are not the `n_layer` of a `config.json` beside it, which also
+    catches a file that lost its last blocks whole;
+  - a converted file whose `cfg` gives fewer layers than it holds (`gpt2-load`, `llama-load`).
+- **`convert` says why it failed.** Every failure printed "a tensor missing or misshapen, or the write
+  failed". Now each has its own line, with the tensor or the path it is about, for example
+  `convert: a tensor is missing: h.0.ln_2.bias` or
+  `convert: cannot write: /x/out.tula (no such file or directory)`. The converters still return 0 or -1.
+
+### Performance
+
+- **Head-adapter training is faster, with every output bit the same.** `lora_adam` and `lora_xent_bwd` use
+  packed arithmetic. At GPT-2's real sizes (T=8, C=768, V=50257, r=8), 1.10.2 → now, both built with
+  cyrius 6.7.24 on the same machine:
+
+  | | 1.10.2 | now |
+  |---|---|---|
+  | `lora_adam`, A and B (408k params) | 4.6–4.7 ms | 2.4–2.5 ms |
+  | `lora_xent_bwd` (402k logits) | 1.08–1.12 ms | 0.21–0.22 ms |
+  | one training step | 20.3–20.8 ms | 17.0–17.6 ms |
+  | `gpt2-lora`, start to finish | 17.6–17.8 s | 15.2–15.3 s |
+
 ## [1.10.2] - 2026-12-21
 
 Onto rupantara 1.0.0, whose surface is frozen, with three malformed-file fixes in the converted-model

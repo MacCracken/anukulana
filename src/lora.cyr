@@ -80,17 +80,19 @@ fn lora_xent_loss(logits, probs, targets, M, V): i64 {
 # dlogits(M,V) = (probs − onehot(targets)) / M — the standard softmax-xent
 # gradient (writes fresh).
 fn lora_xent_bwd(probs, targets, dlogits, M, V): i64 {
-    var inv = f64_div(f64_from(1), f64_from(M));
+    var one = f64_from(1);
+    var inv = f64_div(one, f64_from(M));
     var m = 0;
     while (m < M) {
+        var p = probs + m * V * 8;
+        var d = dlogits + m * V * 8;
         var tgt = load64(targets + m * 8);
-        var v = 0;
-        while (v < V) {
-            var g = load64(probs + (m * V + v) * 8);
-            if (v == tgt) { g = f64_sub(g, f64_from(1)); }
-            store64(dlogits + (m * V + v) * 8, f64_mul(g, inv));
-            v = v + 1;
-        }
+        var hit = 0;
+        if (tgt >= 0 && tgt < V) { hit = 1; }
+        var pt = 0;                                         # read first: d may be p
+        if (hit == 1) { pt = load64(p + tgt * 8); }
+        f64v_scale(d, p, inv, V);                           # one multiply per element, as f64_mul
+        if (hit == 1) { store64(d + tgt * 8, f64_mul(f64_sub(pt, one), inv)); }
         m = m + 1;
     }
     return 0;
@@ -109,6 +111,11 @@ fn lora_sgd(P, dP, n, lr): i64 {
 # elsewhere — no single flat lr is stable. Adam's per-parameter scaling is the
 # standard remedy (Hu et al. train LoRA with AdamW). Hand-derived, bias-
 # corrected; m/v are caller-held state (zero-init), step is 1-based.
+#
+# Packed (f64v_*): every step is one correctly rounded add, subtract, multiply, divide or
+# square root per element, the same ones the scalar form makes and with the operands in its
+# order, so the result is that form's bit for bit (tests/tcyr/lora.tcyr holds it to a copy).
+# No fused multiply-add, and no reciprocal in place of a division: either would change bits.
 fn lora_adam(P, dP, m, v, n, lr, step): i64 {
     var b1 = f64_div(f64_from(9), f64_from(10));            # 0.9
     var b2 = f64_div(f64_from(999), f64_from(1000));        # 0.999
@@ -116,18 +123,38 @@ fn lora_adam(P, dP, m, v, n, lr, step): i64 {
     var eps = f64_div(one, f64_from(100000000));            # 1e-8
     var c1 = f64_sub(one, f64_pow(b1, f64_from(step)));     # 1 − β1^t
     var c2 = f64_sub(one, f64_pow(b2, f64_from(step)));     # 1 − β2^t
+    var nb1 = f64_sub(one, b1);
+    var nb2 = f64_sub(one, b2);
+    var c1s: i64[128];                                      # the constants, one block wide
+    var c2s: i64[128];
+    var epss: i64[128];
+    var lrs: i64[128];
     var i = 0;
+    while (i < 128) { c1s[i] = c1; c2s[i] = c2; epss[i] = eps; lrs[i] = lr; i = i + 1; }
+    var a: i64[128];
+    var b: i64[128];
+    i = 0;
     while (i < n) {
-        var g = load64(dP + i * 8);
-        var mi = f64_add(f64_mul(b1, load64(m + i * 8)), f64_mul(f64_sub(one, b1), g));
-        var vi = f64_add(f64_mul(b2, load64(v + i * 8)), f64_mul(f64_sub(one, b2), f64_mul(g, g)));
-        store64(m + i * 8, mi);
-        store64(v + i * 8, vi);
-        var mh = f64_div(mi, c1);
-        var vh = f64_div(vi, c2);
-        var upd = f64_div(mh, f64_add(f64_sqrt(vh), eps));
-        store64(P + i * 8, f64_sub(load64(P + i * 8), f64_mul(lr, upd)));
-        i = i + 1;
+        var k = n - i;
+        if (k > 128) { k = 128; }
+        var g = dP + i * 8;
+        var mi = m + i * 8;
+        var vi = v + i * 8;
+        f64v_mul(&b, g, g, k);                              # v = β2·v + (1 − β2)·(g·g)
+        f64v_scale(&b, &b, nb2, k);
+        f64v_scale(&a, g, nb1, k);                          # m = β1·m + (1 − β1)·g
+        f64v_scale(mi, mi, b1, k);
+        f64v_add(mi, mi, &a, k);
+        f64v_scale(vi, vi, b2, k);
+        f64v_add(vi, vi, &b, k);
+        f64v_div(&a, mi, &c1s, k);                          # (m / c1) / (√(v / c2) + ε)
+        f64v_div(&b, vi, &c2s, k);
+        f64v_sqrt(&b, &b, k);
+        f64v_add(&b, &b, &epss, k);
+        f64v_div(&a, &a, &b, k);
+        f64v_mul(&a, &lrs, &a, k);
+        f64v_sub(P + i * 8, P + i * 8, &a, k);
+        i = i + k;
     }
     return 0;
 }

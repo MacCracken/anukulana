@@ -371,6 +371,10 @@ fn _llama_pack_err(rc): i64 {
     return 0;
 }
 
+# The name of a tensor in a layer past the config's num_hidden_layers, or 0. Through 1.10.2
+# such a file loaded as the shorter model.
+fn _llama_st_past(r, cfg): i64 { return _gs_past(_gsrc(GSRC_ST(), r), "model.layers.", ru_cfg_nl(cfg)); }
+
 # One-shot: read the config.json beside `path`, open the safetensors file (mmap) and pack
 # a fresh params buffer. cfg: anuk_llama_cfg_bytes() bytes, filled here. T_run as in
 # anuk_llama_cfg (0 = the model's full context). Returns the params, or 0 with a message.
@@ -378,6 +382,10 @@ fn anuk_llama_import(path, T_run, cfg): i64 {
     if (anuk_llama_cfg(_cv_hf_config(path), cfg, T_run) != 0) { return 0; }
     var r = st_open_mmap(path);
     if (r == 0) { _anuk_eput("llama: cannot open the safetensors file\n"); return 0; }
+    if (_llama_st_past(r, cfg) != 0) {
+        _anuk_eput("llama: num_hidden_layers is lower than the layers the file holds\n");
+        return 0;
+    }
     var np = ru_params_count(cfg);
     var params = mmap_anon(np * 8);
     if (params == 0) { _anuk_eput("llama: out of memory for the params\n"); return 0; }
@@ -483,6 +491,9 @@ fn anuk_llama_gg_cfg(r, cfg, T_run): i64 {
     rc = rc + ru_cfg_set_head(cfg, 1 - tie);
     if (rc != 0) { return _llama_refuse("llama-gguf: rupantara refused a descriptor field\n"); }
     if (ru_cfg_check(cfg) != RU_OK()) { return _llama_refuse("llama-gguf: rupantara rejects the config\n"); }
+    if (_gs_past(_gsrc(GSRC_GG(), r), "blk.", NL) != 0) {
+        return _llama_refuse("llama-gguf: block_count is lower than the blocks the file holds\n");
+    }
     return 0;
 }
 

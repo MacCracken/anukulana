@@ -437,6 +437,12 @@ fn _anuk_signing_key(sk_path, sk_out, pk_out): i64 {
 fn _anuk_convert(src, out, sk_path): i64 {
     var skc = alloc(8);
     var pkc = alloc(8);
+    if (sk_path != 0) {
+        if (_nfs_same_file(sk_path, out) == 1) {
+            _anuk_eput("convert: the output is the operator key; nothing written\n");
+            return 1;
+        }
+    }
     if (_anuk_signing_key(sk_path, skc, pkc) != 0) {
         _anuk_eput("convert: cannot use operator key (need exactly 64 B, seed||pk): ");
         _anuk_eput(sk_path); _anuk_eput("\n");
@@ -480,7 +486,7 @@ fn _anuk_convert(src, out, sk_path): i64 {
         if (hf != 0) { _anuk_sput(" (config.json n_head)\n"); } else { _anuk_sput(" (no config.json: GPT-2's 12)\n"); }
         rc = anuk_convert_safetensors(src, nh, out, load64(skc));
     }
-    if (rc != 0) { _anuk_eput("convert: failed (a tensor missing or misshapen, or the write failed)\n"); return 1; }
+    if (rc != 0) { _anuk_eput(_cv_why_line()); _anuk_eput("\n"); return 1; }
     _anuk_sput("converted: "); _anuk_sput(out); _anuk_sput("\n");
     # self-check: the converted file loads onto exactly the directly imported params,
     # both at the full context (1.5.1: every position row compared; it was 8)
@@ -542,7 +548,7 @@ fn _anuk_convert_llama(src, out, sk, pk, gguf): i64 {
         _anuk_sput("source: safetensors, llama (config.json beside it)\n");
         rc = anuk_convert_llama_st(src, out, sk);
     }
-    if (rc != 0) { _anuk_eput("convert: failed (a tensor missing or misshapen, or the write failed)\n"); return 1; }
+    if (rc != 0) { _anuk_eput(_cv_why_line()); _anuk_eput("\n"); return 1; }
     _anuk_sput("converted: "); _anuk_sput(out); _anuk_sput("\n");
     var cfgA = alloc(anuk_llama_cfg_bytes());
     var pA = anuk_llama_import_any(src, 0, cfgA);

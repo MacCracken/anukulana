@@ -226,6 +226,7 @@ fn test_convert_rejects(): i64 {
     assert_eq(_cv_recfg_load(sk, pk, 7, 353617790464, 0), 0, "the extended marker is rejected");
     assert_eq(_cv_recfg_load(sk, pk, 7, 353617790465, 1), 0, "the cfg stays the plain 64-byte form");
     assert_eq(_cv_recfg_load(sk, pk, 7, 0, 0), 0, "a bias of 0 is rejected");
+    assert_eq(_cv_recfg_load(sk, pk, 5, 1, 0), 0, "one layer declared over two blocks is rejected");
     assert_eq(_cv_recfg_load(sk, pk, 4, 1, 0), 0, "nkv != nh is rejected");
     # convert refuses a source the importer would refuse
     assert_eq(anuk_convert_safetensors("/tmp/anuk_cv_no_such.safetensors", 2, "/tmp/anuk_cv_x.tula", sk), 0 - 1,
@@ -759,6 +760,200 @@ fn test_q8_pack_orders(): i64 {
     return 0;
 }
 
+# Write the image to `path`, convert it, and answer 1 when it fails for the reason `why`
+# about `what`.
+fn _cv_why_is(gg, img, len, path, out, sk, why, what): i64 {
+    file_write_all(path, img, len);
+    var rc = 0;
+    if (gg == 1) { rc = anuk_convert_gguf(path, out, sk); } else { rc = anuk_convert_safetensors(path, 2, out, sk); }
+    if (rc != 0 - 1) { return 0; }
+    if (streq(_cv_why, why) != 1) { return 0; }
+    return streq(_cv_what, what);
+}
+
+# Through 1.10.2 every failed conversion said the same: "a tensor missing or misshapen, or
+# the write failed". Each reason is now its own, with the tensor or the path it is about.
+fn test_convert_why(): i64 {
+    var sk = alloc(64);
+    var pk = alloc(32);
+    anuk_demo_keypair(sk, pk);
+    var cfg = _cv_cfg();
+    var np = ru_params_count(cfg);
+    var P = t_alloc(np);
+    _cv_fill(P, np, 5);
+    var lp = alloc(8);
+    sys_mkdir("/tmp/anuk_cv_why", 448);
+    var f = "/tmp/anuk_cv_why/model.safetensors";
+    var o = "/tmp/anuk_cv_why/out.tula";
+    var st = _export_gpt2_dt(cfg, P, lp, 1);
+    var n = load64(lp);
+    var at = _patch_text(st, n, "{", "\"h.1.ln_2.bias\"", "\"h.1.ln_2.biaz\"");
+    assert_gt(at, 0, "the header holds h.1.ln_2.bias");
+    assert_eq(_cv_why_is(0, st, n, f, o, sk, "a tensor is missing", "h.1.ln_2.bias"), 1,
+      "safetensors: missing, by name");
+    _patch_text(st, n, "{", "\"h.1.ln_2.biaz\"", "\"h.1.ln_2.bias\"");
+    assert_gt(_patch_text(st, n, "h.0.mlp.c_fc.weight", "[8,32]", "[32,8]"), 0, "its shape is there");
+    assert_eq(_cv_why_is(0, st, n, f, o, sk, "a tensor is misshapen", "h.0.mlp.c_fc.weight"), 1,
+      "safetensors: misshapen, by name");
+    _patch_text(st, n, "h.0.mlp.c_fc.weight", "[32,8]", "[8,32]");
+    assert_gt(_patch_text(st, n, "ln_f.weight", "F32", "I32"), 0, "its dtype is there");
+    assert_eq(_cv_why_is(0, st, n, f, o, sk, "a tensor's dtype is not F64, F32, F16 or BF16", "ln_f.weight"), 1,
+      "safetensors: a dtype convert does not read, by name");
+    _patch_text(st, n, "ln_f.weight", "I32", "F32");
+    assert_eq(_cv_why_is(0, st, 40, f, o, sk, "not a readable, well-formed safetensors file", f), 1,
+      "safetensors: a truncated file");
+    # the good file, somewhere it can't be written
+    assert_eq(_cv_why_is(0, st, n, f, "/tmp/anuk_cv_why/none/out.tula", sk, "cannot write",
+        "/tmp/anuk_cv_why/none/out.tula"), 1, "a failed write says so, with the path");
+    assert_eq(_cv_errno, 2, "and keeps the errno (ENOENT)");
+    assert_eq(streq(_cv_why_line(),
+        "convert: cannot write: /tmp/anuk_cv_why/none/out.tula (no such file or directory)"), 1, "the line printed");
+    _cv_errno = 99;
+    assert_eq(streq(_cv_why_line(), "convert: cannot write: /tmp/anuk_cv_why/none/out.tula (error 99)"), 1,
+      "an errno without words prints its number");
+    assert_eq(anuk_convert_safetensors(f, 2, o, sk), 0, "the same file converts where it can be written");
+    assert_eq(_cv_why, 0, "and leaves no reason behind");
+    assert_eq(_cv_what, 0, "nor what it was about");
+    assert_eq(_cv_errno, 0, "nor an errno");
+    # the config.json beside the source knows how many blocks there should be
+    var cj = "{\"n_head\": 2, \"n_layer\": 3}";
+    file_write_all("/tmp/anuk_cv_why/config.json", cj, strlen(cj));
+    var nlw = "the file's blocks are not the n_layer of the config.json beside it";
+    assert_eq(_cv_why_is(0, st, n, f, o, sk, nlw, f), 1,
+      "two blocks under an n_layer of 3: refused");
+    assert_eq(anuk_gpt2_import(f, 2, 4, alloc(64)), 0, "and the import refuses it");
+    cj = "{\"n_head\": 2, \"n_layer\": 2}";
+    file_write_all("/tmp/anuk_cv_why/config.json", cj, strlen(cj));
+    assert_eq(anuk_convert_safetensors(f, 2, o, sk), 0, "under its own n_layer it converts");
+    xunlink("/tmp/anuk_cv_why/config.json");
+    # blocks are counted by their ln_1.weight. Through 1.10.2 a file missing one converted, and
+    # imported, as a model without that block and every later one.
+    var cg = alloc(64);
+    assert_nonnull(anuk_gpt2_import(f, 2, 4, cg), "the whole file imports");
+    assert_gt(_patch_text(st, n, "{", "\"h.0.ln_1.weight\"", "\"h.0.ln_1.weighz\""), 0, "h.0.ln_1.weight is there");
+    assert_eq(_cv_why_is(0, st, n, f, o, sk, "a tensor is missing", "h.0.ln_1.weight"), 1,
+      "the first block's ln_1.weight missing: refused, by name");
+    assert_eq(streq(_cv_why_line(), "convert: a tensor is missing: h.0.ln_1.weight"), 1, "the line printed");
+    assert_eq(anuk_gpt2_import(f, 2, 4, cg), 0, "and the import refuses it");
+    _patch_text(st, n, "{", "\"h.0.ln_1.weighz\"", "\"h.0.ln_1.weight\"");
+    _patch_text(st, n, "{", "\"h.1.ln_1.weight\"", "\"h.1.ln_1.weighz\"");
+    assert_eq(_cv_why_is(0, st, n, f, o, sk, "a tensor is missing", "h.1.ln_1.weight"), 1,
+      "the last block's ln_1.weight missing: refused, by name");
+    assert_eq(anuk_gpt2_import(f, 2, 4, cg), 0, "and the import refuses it");
+    _patch_text(st, n, "{", "\"h.1.ln_1.weighz\"", "\"h.1.ln_1.weight\"");
+    # the GGUF door
+    var g = "/tmp/anuk_cv_why/model.gguf";
+    var gb = _export_gguf(cfg, P, lp);
+    var gn = load64(lp);
+    assert_gt(_patch_text(gb, gn, "GGUF", "blk.1.ffn_norm.bias", "blk.1.ffn_norm.biaz"), 0, "the name is there");
+    assert_eq(_cv_why_is(1, gb, gn, g, o, sk, "a tensor is missing", "blk.1.ffn_norm.bias"), 1,
+      "GGUF: missing, by name");
+    _patch_text(gb, gn, "GGUF", "blk.1.ffn_norm.biaz", "blk.1.ffn_norm.bias");
+    assert_eq(_patch_gg_swap(gb, gn, "blk.0.ffn_up.weight"), 0, "its dims are there");
+    assert_eq(_cv_why_is(1, gb, gn, g, o, sk, "a tensor is misshapen", "blk.0.ffn_up.weight"), 1,
+      "GGUF: misshapen, by name");
+    _patch_gg_swap(gb, gn, "blk.0.ffn_up.weight");
+    # BF16 (ggml type 30) is a type the reader lacks: the file is well-formed, and the tensor named
+    var ty = _patch_text(gb, gn, "GGUF", "blk.0.ffn_up.weight", "blk.0.ffn_up.weight") + 19 + 4 + 16;
+    assert_eq(load32(gb + ty), 0, "its type is there (F32)");
+    store32(gb + ty, 30);
+    assert_eq(_cv_why_is(1, gb, gn, g, o, sk, "a tensor's ggml type is not one this reads", "blk.0.ffn_up.weight"), 1,
+      "GGUF: a type the reader lacks, by name");
+    # a hostile name is printed with its control bytes as '?'
+    _patch_text(gb, gn, "GGUF", "blk.0.ffn_up.weight", "blk.0.ffn_up\x1bweight");
+    assert_eq(_cv_why_is(1, gb, gn, g, o, sk, "a tensor's ggml type is not one this reads", "blk.0.ffn_up?weight"), 1,
+      "GGUF: an escape byte in the name is not printed");
+    _patch_text(gb, gn, "GGUF", "blk.0.ffn_up\x1bweight", "blk.0.ffn_up.weight");
+    store32(gb + ty, 0);
+    assert_eq(_cv_why_is(1, "GGUF", 4, g, o, sk, "not a readable, well-formed GGUF file", g), 1,
+      "GGUF: the refused type is forgotten by the next file");
+    var bc = _patch_text(gb, gn, "GGUF", "gpt2.block_count", "gpt2.block_count") + 16 + 4;
+    assert_eq(load32(gb + bc), 2, "the block count is there");
+    store32(gb + bc, 40000);
+    assert_eq(_cv_why_is(1, gb, gn, g, o, sk, "too many layers for one tula file, or out of memory", g), 1,
+      "GGUF: more layers than a tula file holds");
+    # fewer blocks declared than held. Through 1.10.2 the rest were dropped without a word.
+    store32(gb + bc, 1);
+    assert_eq(_cv_why_is(1, gb, gn, g, o, sk, "a tensor is past the file's block count", "blk.1.attn_norm.weight"), 1,
+      "GGUF: a block past the declared count: refused, by name");
+    assert_eq(anuk_ggpt2_import(g, 4, alloc(64)), 0, "GGUF: and the import refuses it");
+    store32(gb + bc, 2);
+    file_write_all(g, gb, gn);
+    assert_nonnull(anuk_ggpt2_import(g, 4, alloc(64)), "GGUF: with its own count it imports");
+    assert_eq(_cv_why_is(1, gb, gn, g, "/tmp/anuk_cv_why/none/out.tula", sk, "cannot write",
+        "/tmp/anuk_cv_why/none/out.tula"), 1, "GGUF: a failed write says so");
+    assert_eq(anuk_convert_gguf(g, o, sk), 0, "the restored GGUF converts");
+    return 0;
+}
+
+# 1 when the file at path holds exactly buf[0, len)
+fn _cv_holds(path, buf, len): i64 {
+    var l = alloc(8);
+    var b = _cv_slurp(path, l);
+    if (load64(l) != len) { return 0; }
+    return memeq(b, buf, len);
+}
+# An output that names the source file: refused, and the source untouched. Through 1.10.2
+# the converted file replaced the model it came from.
+fn test_convert_keeps_source(): i64 {
+    var sk = alloc(64);
+    var pk = alloc(32);
+    anuk_demo_keypair(sk, pk);
+    var cfg = alloc(64);
+    ru_cfg_init(cfg, 40, 24, 8, 12, 12, 1, 96, 1);   # 12 heads and 8 positions, as gpt2-tula runs
+    var np = ru_params_count(cfg);
+    var P = t_alloc(np);
+    _cv_fill(P, np, 6);
+    var lp = alloc(8);
+    sys_mkdir("/tmp/anuk_cv_same", 448);
+    var f = "/tmp/anuk_cv_same/model.safetensors";
+    var f2 = "/tmp/anuk_cv_same/../anuk_cv_same/model.safetensors";
+    var st = _export_gpt2_dt(cfg, P, lp, 1);
+    var n = load64(lp);
+    file_write_all(f, st, n);
+    assert_eq(anuk_convert_safetensors(f, 12, f, sk), 0 - 1, "convert onto the source: refused");
+    assert_eq(streq(_cv_why, "the output is the source file"), 1, "and says why");
+    assert_eq(_cv_holds(f, st, n), 1, "the source is untouched");
+    assert_eq(anuk_convert_safetensors(f, 12, f2, sk), 0 - 1, "the source by another path: refused");
+    assert_eq(_cv_holds(f, st, n), 1, "the source is untouched");
+    var a = "/tmp/anuk_cv_same/adapter.tula";
+    var c = "/tmp/anuk_cv_same/ckpt.tula";
+    assert_eq(anuk_gpt2_tula(f, f2, a, 0), 1, "gpt2-tula, the checkpoint over the source: refused");
+    assert_eq(_cv_holds(f, st, n), 1, "the source is untouched");
+    assert_eq(anuk_gpt2_tula(f, c, f, 0), 1, "gpt2-tula, the adapter over the source: refused");
+    assert_eq(_cv_holds(f, st, n), 1, "the source is untouched");
+    assert_eq(anuk_gpt2_tula(f, c, c, 0), 1, "gpt2-tula, one path for both outputs: refused");
+    var c2 = "/tmp/anuk_cv_same/./ckpt.tula";
+    xunlink(c);
+    assert_eq(anuk_gpt2_tula(f, c, c2, 0), 1, "one new file spelled two ways: refused");
+    assert_eq(file_exists(c), 0, "and neither output is written");
+    assert_eq(_nfs_same_entry("x.tula", "./x.tula"), 1, "x and ./x are one entry");
+    assert_eq(_nfs_same_entry("x.tula", "y.tula"), 0, "x and y are two");
+    assert_eq(_nfs_same_entry("/tmp/x.tula", "/tmp/anuk_cv_same/x.tula"), 0, "one name in two directories is two");
+    # the operator key as an output, through either command's --sk
+    var kp = "/tmp/anuk_cv_same/op.sk";
+    var kp2 = "/tmp/anuk_cv_same/./op.sk";
+    file_write_all(kp, sk, 64);
+    assert_nonnull(anuk_sk_load(kp), "the key file loads");
+    assert_eq(anuk_gpt2_tula(f, kp2, a, kp), 1, "gpt2-tula, the checkpoint over the key: refused");
+    assert_eq(anuk_gpt2_tula(f, c, kp2, kp), 1, "gpt2-tula, the adapter over the key: refused");
+    assert_eq(_cv_holds(kp, sk, 64), 1, "the key is untouched");
+    # config.json beside the source is read too
+    var cj = "{\"n_head\": 12}";
+    file_write_all("/tmp/anuk_cv_same/config.json", cj, strlen(cj));
+    assert_eq(anuk_convert_safetensors(f, 12, "/tmp/anuk_cv_same/config.json", sk), 0 - 1,
+      "convert onto the source's config.json: refused");
+    assert_eq(streq(_cv_why, "the output is the source's config.json"), 1, "and says why");
+    assert_eq(_cv_holds("/tmp/anuk_cv_same/config.json", cj, strlen(cj)), 1, "config.json is untouched");
+    var g = "/tmp/anuk_cv_same/model.gguf";
+    var gb = _export_gguf(cfg, P, lp);
+    var gn = load64(lp);
+    file_write_all(g, gb, gn);
+    assert_eq(anuk_convert_gguf(g, g, sk), 0 - 1, "a GGUF onto itself: refused");
+    assert_eq(_cv_holds(g, gb, gn), 1, "the GGUF is untouched");
+    return 0;
+}
+
 fn main(): i64 {
     alloc_init();
     test_q8_pack_orders();
@@ -769,6 +964,8 @@ fn main(): i64 {
     test_convert_doors();
     test_full_context();
     test_convert_rejects();
+    test_convert_why();
+    test_convert_keeps_source();
     return assert_summary();
 }
 

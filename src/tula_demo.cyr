@@ -15,6 +15,22 @@
 # control plane's `store add` verifies the artifacts `verified` end-to-end.
 # Returns 0 on PASS, 1 otherwise.
 fn anuk_gpt2_tula(model_path, ckpt_path, adapter_path, sk_path): i64 {
+    # an output is renamed over its path: never over the model or the key, nor one output over
+    # the other
+    if (_nfs_same_file(ckpt_path, model_path) == 1 || _nfs_same_file(adapter_path, model_path) == 1) {
+        _anuk_eput("tula-demo: an output path is the source model; nothing written\n");
+        return 1;
+    }
+    if (sk_path != 0) {
+        if (_nfs_same_file(ckpt_path, sk_path) == 1 || _nfs_same_file(adapter_path, sk_path) == 1) {
+            _anuk_eput("tula-demo: an output path is the operator key; nothing written\n");
+            return 1;
+        }
+    }
+    if (_nfs_same_entry(ckpt_path, adapter_path) == 1) {
+        _anuk_eput("tula-demo: the checkpoint and the adapter need different paths; nothing written\n");
+        return 1;
+    }
     var cfg = alloc(64);
     var T = 8;
     var params = anuk_gpt2_import(model_path, 12, T, cfg);

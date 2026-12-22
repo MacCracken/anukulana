@@ -79,11 +79,14 @@ fn _gg_skip_value(buf, len, off, t): i64 {
     var o = off + 12;
     var esz = _gg_vtype_size(et);
     if (esz == (0 - 2)) { return 0 - 1; }
+    # an array of arrays: refused, as ggml refuses it. Through 1.10.2 each level recursed, so
+    # 60,000 of them (720 KB) overflowed the stack.
+    if (et == 9) { return 0 - 1; }
     if (esz > 0) {                                   # fixed-size elems (1/2/4/8 B)
         if (n > (len - o) / esz) { return 0 - 1; }
         return o + n * esz;
     }
-    # array of strings/arrays: skip one-by-one (bounded by len each step)
+    # array of strings: skip one-by-one (bounded by len each step)
     var i = 0;
     while (i < n) {
         o = _gg_skip_value(buf, len, o, et);
@@ -303,9 +306,68 @@ fn gg_kv_float(r, key, found): i64 {
     return 0;
 }
 
+# Orders two index records, each a name pointer at +0 and its length at +8 (a KV slot and a
+# tensor entry both start so), by length and then by bytes: < 0, 0 for the same name, > 0.
+fn _gg_name_cmp(a, b): i64 {
+    var la = load64(a + 8);
+    var lb = load64(b + 8);
+    if (la != lb) {
+        if (la < lb) { return 0 - 1; }
+        return 1;
+    }
+    var pa = load64(a);
+    var pb = load64(b);
+    var i = 0;
+    while (i <= la - 8 && load64(pa + i) == load64(pb + i)) { i = i + 8; }
+    while (i < la) {
+        if (load8(pa + i) != load8(pb + i)) { return load8(pa + i) - load8(pb + i); }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# 1 when two of the n index records at `base`, `stride` bytes apart, carry the same name (or
+# there is no memory to tell), else 0. By sorting, so a hostile file with 65,536 names costs
+# n log n comparisons, not n * n (a comparison reads both names only when their lengths match).
+fn _gg_dup_name(base, stride, n): i64 {
+    if (n < 2) { return 0; }
+    var v = vec_with_capacity(n);
+    if (v == 0) { return 1; }
+    var i = 0;
+    while (i < n) { vec_push(v, base + i * stride); i = i + 1; }
+    vec_sort_by(v, &_gg_name_cmp);
+    i = 1;
+    while (i < n) {
+        if (_gg_name_cmp(vec_get(v, i - 1), vec_get(v, i)) == 0) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# A NUL-terminated copy of the n bytes at p, a name from a file, with unprintable bytes as '?'.
+# 0 when there is no memory.
+fn _gg_printable(p, n): i64 {
+    var s = alloc(n + 1);
+    if (s == 0) { return 0; }
+    var i = 0;
+    while (i < n) {
+        var c = load8(p + i);
+        if (c < 32 || c > 126) { c = 63; }
+        store8(s + i, c);
+        i = i + 1;
+    }
+    store8(s + n, 0);
+    return s;
+}
+
+# The name of the tensor whose ggml type made the last gg_open refuse its file (printable), or
+# 0 when it was refused for another reason or opened.
+var _gg_bad_type = 0;
+
 # ---- open (untrusted) ---------------------------------------------------------
 # Returns a reader, or 0 on any structural breach.
 fn gg_open(buf, len): i64 {
+    _gg_bad_type = 0;
     if (len < 24) { return 0; }
     if (_gg_u32(buf, 0) != GGUF_MAGIC()) { return 0; }
     var version = _gg_u32(buf, 4);
@@ -343,6 +405,7 @@ fn gg_open(buf, len): i64 {
         if (off < 0) { return 0; }
         i = i + 1;
     }
+    if (_gg_dup_name(kv_index, 32, n_kv) == 1) { return 0; }
     var entries = alloc(n_tensors * 128 + 8);
     if (entries == 0) { return 0; }
     i = 0;
@@ -378,6 +441,7 @@ fn gg_open(buf, len): i64 {
         off = off + 12;
         i = i + 1;
     }
+    if (_gg_dup_name(entries, 128, n_tensors) == 1) { return 0; }
     # alignment (default 32; KV overrides) — must be a power of two 8..65536
     var r = alloc(64);
     if (r == 0) { return 0; }
@@ -402,7 +466,10 @@ fn gg_open(buf, len): i64 {
     while (i < n_tensors) {
         var e2 = entries + i * 128;
         var be = _gg_blk_elems(load64(e2 + 56));
-        if (be < 0) { return 0; }                    # unknown or K-quant dtype
+        if (be < 0) {                                # a ggml type this doesn't read
+            _gg_bad_type = _gg_printable(gg_entry_name(e2), gg_entry_name_len(e2));
+            return 0;
+        }
         # a block never straddles two rows (ggml's rule): ne0 is whole blocks
         if (load64(e2 + 24) % be != 0) { return 0; }
         # element count, checked at every step: 4 dims of up to 2^30 can multiply
@@ -746,6 +813,7 @@ fn gg_read_f64(r, e, dst): i64 { return gg_read_f64_range(r, e, 0, gg_entry_nele
 # mmap a GGUF file read-only (zero-copy, past the alloc cap) and open it. The
 # mapping is unmapped again if the file is rejected (1.2.2).
 fn gg_open_mmap(path): i64 {
+    _gg_bad_type = 0;
     var fd = file_open(path, 0, 0);
     if (fd < 0) { return 0; }
     var size = xlseek(fd, 0, 2);

@@ -124,7 +124,7 @@ with this one.
 - **NF4 quantization is about 4.7 s** for the full model at 1.3.0 (tula 1.6.1's `tula_nf4_pack`: 16M
   params in 0.64 s; unpack 0.07 s), down from about 25 s at 1.0. That is why `gpt2-qlora` and `gpt2-tula`
   got faster despite the training loop below.
-- **Head-adapter training is the slow part now: about 30 ms per step, 24 s for 800 steps.** Measured per
+- **Head-adapter training was the slow part at 1.2.2: about 30 ms per step, 24 s for 800 steps.** Measured per
   step at the real dims (T=8, C=768, V=50257, r=8): `ru_softmax_fwd` over the 402k logits 10.0 ms
   (rupantara; 58 % of it is the cyrius `f64_exp` builtin, x87 on x86_64, about 14.5 ns each), `lora_adam` on B (402k params) 9.1 ms,
   `lora_bwd` 5.4 ms, `lora_fwd` 4.0 ms, `lora_xent_bwd` 1.4 ms. The unmodified 1.2.1 code takes 27.3 s for
@@ -132,6 +132,17 @@ with this one.
   dependency moves since 1.0. **Correction:** this file's 1.0 note said "800 Adam steps cost ~2 s"; its own
   table implies about 9 s (13.3 s total minus about 3.9 s of import and forward), so per step the loop is
   about 2.6× slower than at 1.0, not 12×. The roadmap tracks it (1.x.x).
+- **Head-adapter training, re-measured 2026-12-22: about 17.5 ms per step, and `gpt2-lora` in 15.2–15.3 s.**
+  1.10.2 takes 20.3–20.8 ms and 17.6–17.8 s. Both built with cyrius 6.7.24, run in turn on the same box when
+  little else was running; per part, the best of 120 steps, four pairs of runs, the same weights bit for bit:
+
+  | part | 1.10.2 | 1.10.3 |
+  |---|---|---|
+  | `lora_fwd`, with the copy of the base logits | 3.0–3.1 ms | 3.0–3.1 ms |
+  | `lora_xent_loss` (`ru_softmax_fwd` and the loss) | 6.6–6.7 ms | 6.6–6.8 ms |
+  | `lora_xent_bwd` | 1.08–1.12 ms | 0.21–0.22 ms |
+  | `lora_bwd`, with zeroing the gradients | 4.8–5.0 ms | 4.8–5.0 ms |
+  | `lora_adam`, A and B | 4.6–4.7 ms | 2.4–2.5 ms |
 - Artifact sizes: **63.8 MB** signed NF4 checkpoint (codes + INT8 scale codes +
   F64 superblock maxes + cfg) vs 548 MB foreign fp32 file vs 989 MB f64 in
   memory; adapter **3.3 MB** (A 768×8 + B 8×50257, f64).

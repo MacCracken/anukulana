@@ -169,11 +169,44 @@ fn test_gpt2_shape_lies(): i64 {
     return 0;
 }
 
+# _gs_past over a safetensors file holding one tensor of the given name.
+fn _past_one(name, NL): i64 {
+    var hb = str_builder_new();
+    str_builder_add_cstr(hb, "{\"");
+    str_builder_add_cstr(hb, name);
+    str_builder_add_cstr(hb, "\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}");
+    var h = str_cstr(str_builder_build(hb));
+    var n = strlen(h);
+    var buf = alloc(8 + n + 4);
+    store64(buf, n);
+    memcpy(buf + 8, h, n);
+    store32(buf + 8 + n, 0);
+    var r = st_open(buf, 8 + n + 4);
+    if (r == 0) { return 0 - 1; }
+    var p = _gs_past(_gsrc(GSRC_ST(), r), "h.", NL);
+    if (p == 0) { return 0; }
+    return streq(p, name);
+}
+# Which names count as a block past the model's own.
+fn test_block_past(): i64 {
+    assert_eq(_past_one("h.1.ln_1.weight", 2), 0, "block 1 of 2 is inside");
+    assert_eq(_past_one("h.2.ln_1.weight", 2), 1, "block 2 of 2 is past");
+    assert_eq(_past_one("h.0.ln_1.weight", 0), 1, "any block is past a count of 0");
+    assert_eq(_past_one("h.18446744073709551616.x", 2), 1, "2^64 does not wrap to block 0");
+    assert_eq(_past_one("h.18446744073709551617.x", 2), 1, "nor 2^64 + 1 to block 1");
+    assert_eq(_past_one("h.2", 2), 0, "no dot after the number: not a block");
+    assert_eq(_past_one("h.2a.x", 2), 0, "not a number: not a block");
+    assert_eq(_past_one("h..x", 0), 0, "no number: not a block");
+    assert_eq(_past_one("x.h.9.y", 2), 0, "another prefix: not a block");
+    return 0;
+}
+
 fn main(): i64 {
     alloc_init();
     test_gpt2_roundtrip();
     test_gpt2_f32_roundtrip();
     test_gpt2_shape_lies();
+    test_block_past();
     return assert_summary();
 }
 

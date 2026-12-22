@@ -217,11 +217,34 @@ fn test_bulk_wideners(): i64 {
     return 0;
 }
 
+# A name given twice, which the format forbids. The JSON parser refuses it (bayan 1.11.1, in
+# cyrius's stdlib since 6.7.18, so here since 1.2.1); through 1.2.0 the first one won.
+fn test_duplicate_names(): i64 {
+    var t = "{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}";
+    var u = "{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[4,8]}";
+    var pre = "{\"wte\":";
+    assert_nonnull(_st_try(_cat5(pre, t, ",\"wpe\":", u, "}"), 8), "two names: opens");
+    assert_eq(_st_try(_cat5(pre, t, ",\"wte\":", u, "}"), 8), 0, "a tensor name twice: refused");
+    assert_eq(_st_try(_cat5(pre, t, ",\"\\u0077te\":", u, "}"), 8), 0, "twice, once escaped (\\u0077te): refused");
+    assert_eq(_st_try(_cat5("{\"__metadata__\":{},\"wte\":", t, ",\"__metadata__\":", "{}", "}"), 8), 0,
+      "__metadata__ twice: refused");
+    assert_eq(_st_try("{\"w\":{\"dtype\":\"F32\",\"shape\":[1],\"shape\":[2],\"data_offsets\":[0,4]}}", 4), 0,
+      "a tensor with two shapes: refused");
+    return 0;
+}
+fn _cat5(a, b, c, d, e): i64 {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, a); str_builder_add_cstr(sb, b); str_builder_add_cstr(sb, c);
+    str_builder_add_cstr(sb, d); str_builder_add_cstr(sb, e);
+    return str_cstr(str_builder_build(sb));
+}
+
 fn main(): i64 {
     alloc_init();
     test_wideners();
     test_parse();
     test_shape_payload();
+    test_duplicate_names();
     test_range_read();
     test_bulk_wideners();
     return assert_summary();

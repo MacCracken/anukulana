@@ -108,7 +108,9 @@ fn _ll_finish(b, cfg, src_path, out_path, sk): i64 {
     var ext = t_alloc(16);
     var k = 0;
     while (k < 16) { store64(ext + k * 8, f64_from(load64(cfg + (8 + k) * 8))); k = k + 1; }
-    if (tula_builder_add_checked(b, "cfg.ext", TULA_DT_F64, _nfs_shp1(16), 1, ext, 128) != 0) { return 0 - 1; }
+    if (tula_builder_add_checked(b, "cfg.ext", TULA_DT_F64, _nfs_shp1(16), 1, ext, 128) != 0) {
+        return _cv_fail("the tula writer refused a tensor", "cfg.ext");
+    }
     return _cv_finish_l(b, cfg, src_path, out_path, sk, "hf-llama");
 }
 
@@ -121,28 +123,36 @@ fn _ll_builder(cfg): i64 { return tula_builder_new_cap(3 * _ll_count(cfg) + 6); 
 # the config is refused, a tensor is missing, not HF's shape or not a float dtype, or the
 # write fails.
 fn anuk_convert_llama_st(src_path, out_path, sk): i64 {
+    _cv_begin();
+    if (_cv_guard_out(src_path, out_path) != 0) { return 0 - 1; }
     var cfg = alloc(anuk_llama_cfg_bytes());
-    if (anuk_llama_cfg(_cv_hf_config(src_path), cfg, 0) != 0) { return 0 - 1; }
+    if (anuk_llama_cfg(_cv_hf_config(src_path), cfg, 0) != 0) {
+        return _cv_fail("the config.json beside the source is missing or refused", src_path);
+    }
     var r = st_open_mmap(src_path);
-    if (r == 0) { return 0 - 1; }
+    if (r == 0) { return _cv_fail("not a readable, well-formed safetensors file", src_path); }
+    var past = _llama_st_past(r, cfg);
+    if (past != 0) { return _cv_fail("a tensor is past the config's num_hidden_layers", past); }
     var src = _gsrc(GSRC_ST(), r);
     var b = _ll_builder(cfg);
-    if (b == 0) { return 0 - 1; }
+    if (b == 0) { return _cv_fail("too many layers for one tula file, or out of memory", src_path); }
     var hf = alloc(96); var gg = alloc(96); var dims = alloc(16); var ph = alloc(8);
     var n = _ll_count(cfg);
     var i = 0;
     while (i < n) {
         _ll_spec(cfg, i, hf, gg, dims, ph);
         var e = st_find(r, hf);
-        if (e == 0) { return 0 - 1; }
-        if (_gpt2_shape_ok(src, e, load64(dims), load64(dims + 8)) == 0) { return 0 - 1; }
+        if (e == 0) { return _cv_fail("a tensor is missing", hf); }
+        if (_gpt2_shape_ok(src, e, load64(dims), load64(dims + 8)) == 0) {
+            return _cv_fail("a tensor is misshapen", hf);
+        }
         var dt = _cv_dtype_st(st_entry_dtype(e));
-        if (dt < 0) { return 0 - 1; }
+        if (dt < 0) { return _cv_fail("a tensor's dtype is not F64, F32, F16 or BF16", hf); }
         var nd = 1;
         var shp = _nfs_shp1(load64(dims));
         if (load64(dims + 8) != 0) { nd = 2; shp = _nfs_shp2(load64(dims), load64(dims + 8)); }
         if (tula_builder_add_checked(b, _cv_dup(hf), dt, shp, nd, st_entry_data(r, e), st_entry_nbytes(e)) != 0) {
-            return 0 - 1;
+            return _cv_fail("the tula writer refused a tensor", hf);
         }
         i = i + 1;
     }
@@ -224,12 +234,17 @@ fn _ll_dequant_rows(r, e, dst, rows, cols, ph, rowbuf): i64 {
 # llama's names, shapes and Q/K row order (see the module head). Returns 0, or -1 as for
 # anuk_convert_llama_st.
 fn anuk_convert_llama_gg(src_path, out_path, sk): i64 {
+    _cv_begin();
+    if (_cv_guard_out(src_path, out_path) != 0) { return 0 - 1; }
     var r = gg_open_mmap(src_path);
-    if (r == 0) { return 0 - 1; }
+    if (r == 0) { return _cv_gg_unopened(src_path); }
     var cfg = alloc(anuk_llama_cfg_bytes());
-    if (anuk_llama_gg_cfg(r, cfg, 0) != 0) { return 0 - 1; }
+    if (anuk_llama_gg_cfg(r, cfg, 0) != 0) {
+        return _cv_gg_refused(r, "llama.block_count",
+          "not a llama this reads (its hyperparameters or embeddings are refused)", src_path);
+    }
     var b = _ll_builder(cfg);
-    if (b == 0) { return 0 - 1; }
+    if (b == 0) { return _cv_fail("too many layers for one tula file, or out of memory", src_path); }
     var hf = alloc(96); var gg = alloc(96); var dims = alloc(16); var phc = alloc(8);
     var n = _ll_count(cfg);
     var bufs = alloc(n * 48);                            # (ptr, bytes), 3 per tensor at most
@@ -250,15 +265,19 @@ fn anuk_convert_llama_gg(src_path, out_path, sk): i64 {
         var cols = d1;
         if (d1 == 0) { rows = 1; cols = d0; }
         var e = gg_find(r, gg);
-        var dt = 0 - 1;
-        if (e != 0) { dt = _cv_dtype_gg(gg_entry_gtype(e)); }
-        if ((e == 0) || (dt < 0)) { rc = 0 - 1; }
+        var dt = 0;
+        if (e == 0) { rc = _cv_fail("a tensor is missing", gg); }
+        else {
+            dt = _cv_dtype_gg(gg_entry_gtype(e));
+            if (dt < 0) { rc = _cv_fail("a tensor's ggml type is not one this reads", gg); }
+        }
         if (rc == 0) {                                   # ggml ne = [in, out]: [cols, rows]
             if (d1 == 0) {
                 if ((gg_entry_ndim(e) != 1) || (gg_entry_dim(e, 0) != d0)) { rc = 0 - 1; }
             } elif ((gg_entry_ndim(e) != 2) || (gg_entry_dim(e, 0) != d1) || (gg_entry_dim(e, 1) != d0)) {
                 rc = 0 - 1;
             }
+            if (rc != 0) { _cv_fail("a tensor is misshapen", gg); }
         }
         if (rc == 0) {
             var gt = gg_entry_gtype(e);
@@ -285,7 +304,7 @@ fn anuk_convert_llama_gg(src_path, out_path, sk): i64 {
                 var s4 = mmap_anon(snb);
                 var m4 = 0;
                 if (uns == 1) { m4 = mmap_anon(snb); }
-                if ((c4 == 0) || (s4 == 0) || ((uns == 1) && (m4 == 0))) { rc = 0 - 1; }
+                if ((c4 == 0) || (s4 == 0) || ((uns == 1) && (m4 == 0))) { rc = _cv_fail("out of memory", 0); }
                 else {
                     store64(bufs + nbufs * 16, c4); store64(bufs + nbufs * 16 + 8, nbytes);
                     store64(bufs + nbufs * 16 + 16, s4); store64(bufs + nbufs * 16 + 24, snb);
@@ -310,7 +329,7 @@ fn anuk_convert_llama_gg(src_path, out_path, sk): i64 {
                 snb = (nbytes / 32) * 2;
                 var cq = mmap_anon(nbytes);
                 var cs = mmap_anon(snb);
-                if ((cq == 0) || (cs == 0)) { rc = 0 - 1; }
+                if ((cq == 0) || (cs == 0)) { rc = _cv_fail("out of memory", 0); }
                 else {
                     store64(bufs + nbufs * 16, cq); store64(bufs + nbufs * 16 + 8, nbytes);
                     store64(bufs + nbufs * 16 + 16, cs); store64(bufs + nbufs * 16 + 24, snb);
@@ -325,16 +344,18 @@ fn anuk_convert_llama_gg(src_path, out_path, sk): i64 {
             } elif (gg_type_is_quant(gt) == 1) {
                 qmask = qmask | (1 << gt);
                 var q = mmap_anon(nbytes);
-                if (q == 0) { rc = 0 - 1; }
+                if (q == 0) { rc = _cv_fail("out of memory", 0); }
                 else {
                     store64(bufs + nbufs * 16, q); store64(bufs + nbufs * 16 + 8, nbytes);
                     nbufs = nbufs + 1;
-                    if (_ll_dequant_rows(r, e, q, rows, cols, ph, rowbuf) != 0) { rc = 0 - 1; }
+                    if (_ll_dequant_rows(r, e, q, rows, cols, ph, rowbuf) != 0) {
+                        rc = _cv_fail("a tensor cannot be dequantized", gg);
+                    }
                     data = q;
                 }
             } elif (ph != 0) {
                 var t = mmap_anon(nbytes);
-                if (t == 0) { rc = 0 - 1; }
+                if (t == 0) { rc = _cv_fail("out of memory", 0); }
                 else {
                     store64(bufs + nbufs * 16, t); store64(bufs + nbufs * 16 + 8, nbytes);
                     nbufs = nbufs + 1;
@@ -346,22 +367,32 @@ fn anuk_convert_llama_gg(src_path, out_path, sk): i64 {
                 var nd = 1;
                 var shp = _nfs_shp1(d0);
                 if (d1 != 0) { nd = 2; shp = _nfs_shp2(d0, d1); }
-                if (tula_builder_add_checked(b, _cv_dup(hf), dt, shp, nd, data, nbytes) != 0) { rc = 0 - 1; }
+                if (tula_builder_add_checked(b, _cv_dup(hf), dt, shp, nd, data, nbytes) != 0) {
+                    rc = _cv_fail("the tula writer refused a tensor", hf);
+                }
                 if ((rc == 0) && (sname != 0)) {
-                    if (tula_builder_add_checked(b, sname, TULA_DT_F16, sshp, nd, sdata, snb) != 0) { rc = 0 - 1; }
+                    if (tula_builder_add_checked(b, sname, TULA_DT_F16, sshp, nd, sdata, snb) != 0) {
+                        rc = _cv_fail("the tula writer refused a tensor", sname);
+                    }
                 }
                 if ((rc == 0) && (mname != 0)) {
-                    if (tula_builder_add_checked(b, mname, TULA_DT_F16, sshp, nd, mdata, snb) != 0) { rc = 0 - 1; }
+                    if (tula_builder_add_checked(b, mname, TULA_DT_F16, sshp, nd, mdata, snb) != 0) {
+                        rc = _cv_fail("the tula writer refused a tensor", mname);
+                    }
                 }
             }
         }
         i = i + 1;
     }
     if ((rc == 0) && (qmask != 0)) {
-        if (tula_builder_set_meta(b, "anukulana.source.quant", _cv_quant_list(qmask)) != 0) { rc = 0 - 1; }
+        if (tula_builder_set_meta(b, "anukulana.source.quant", _cv_quant_list(qmask)) != 0) {
+            rc = _cv_fail("the tula writer refused a metadata key", "anukulana.source.quant");
+        }
     }
     if ((rc == 0) && (pmask != 0)) {
-        if (tula_builder_set_meta(b, "anukulana.packed", _cv_quant_list(pmask)) != 0) { rc = 0 - 1; }
+        if (tula_builder_set_meta(b, "anukulana.packed", _cv_quant_list(pmask)) != 0) {
+            rc = _cv_fail("the tula writer refused a metadata key", "anukulana.packed");
+        }
     }
     if (rc == 0) { rc = _ll_finish(b, cfg, src_path, out_path, sk); }
     var k = 0;
@@ -440,6 +471,10 @@ fn _ll_load(r, pk, T_run, cfg): i64 {
     var rc = ru_cfg_set_norm(cfg, 1, load64(x + 8)) + ru_cfg_set_pos(cfg, 1, load64(x + 24), 0);
     rc = rc + ru_cfg_set_mlp(cfg, 1) + ru_cfg_set_head(cfg, load64(x + 48));
     if ((rc != 0) || (ru_cfg_check(cfg) != RU_OK())) { _anuk_eput("llama-load: bad cfg\n"); return 0; }
+    if (_gs_past(_gsrc(GSRC_TULA(), r), "model.layers.", ru_cfg_nl(cfg)) != 0) {
+        _anuk_eput("llama-load: cfg gives fewer layers than the file holds\n");
+        return 0;
+    }
     var np = ru_params_count(cfg);
     var params = mmap_anon(np * 8);
     if (params == 0) { _anuk_eput("llama-load: out of memory for the params\n"); return 0; }

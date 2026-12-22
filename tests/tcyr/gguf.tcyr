@@ -535,6 +535,88 @@ fn test_weight_drift(): i64 {
     return 0;
 }
 
+# ---- 1.x: duplicate names -----------------------------------------------------------
+# A GGUF of nt one-element F32 tensors named by names[] and nkv u32 KVs named by keys[]
+# (every value 7), opened; the reader, or 0.
+fn _dup_open(names, nt, keys, nkv): i64 {
+    var cap = 4096;
+    var i = 0;
+    while (i < nt) { cap = cap + strlen(load64(names + i * 8)) + 32; i = i + 1; }
+    i = 0;
+    while (i < nkv) { cap = cap + strlen(load64(keys + i * 8)) + 16; i = i + 1; }
+    var buf = alloc(cap);
+    var offp = alloc(8); store64(offp, 0);
+    _gg_head(buf, offp, nt, nkv);
+    i = 0;
+    while (i < nkv) { _ggw_kv_u32(buf, offp, load64(keys + i * 8), 7); i = i + 1; }
+    i = 0;
+    while (i < nt) {
+        _ggw_str(buf, offp, load64(names + i * 8));
+        _ggw_u32(buf, offp, 1); _ggw_u64(buf, offp, 1); _ggw_u32(buf, offp, 0); _ggw_u64(buf, offp, 0);
+        i = i + 1;
+    }
+    var off = load64(offp);
+    return gg_open(buf, off + (32 - (off % 32)) % 32 + 4);
+}
+# A GGUF with no tensors and one KV: an array nested d deep around one u8 (d = 1: a plain
+# array), opened.
+fn _nest_open(d): i64 {
+    var buf = alloc(d * 12 + 128);
+    var offp = alloc(8); store64(offp, 0);
+    _gg_head(buf, offp, 0, 1);
+    _ggw_str(buf, offp, "a"); _ggw_u32(buf, offp, 9);
+    var i = 1;
+    while (i < d) { _ggw_u32(buf, offp, 9); _ggw_u64(buf, offp, 1); i = i + 1; }
+    _ggw_u32(buf, offp, 0); _ggw_u64(buf, offp, 1); _ggw_u8(buf, offp, 7);
+    return gg_open(buf, load64(offp) + 64);
+}
+# An array of arrays: refused, as ggml refuses it. Through 1.10.2 each level was one level of
+# recursion, so a 720 KB file overflowed the stack.
+fn test_gguf_nested_array(): i64 {
+    assert_nonnull(_nest_open(1), "a plain array opens");
+    assert_eq(_nest_open(2), 0, "an array of arrays: refused");
+    assert_eq(_nest_open(200000), 0, "nested 200,000 deep: refused, no crash");
+    return 0;
+}
+fn _l3(a, b, c): i64 { var l = alloc(24); store64(l, a); store64(l + 8, b); store64(l + 16, c); return l; }
+
+# Two tensors, or two metadata keys, of one name: refused, as ggml's own reader refuses them.
+# Through 1.10.2 the first one won, so a second "blk.0.ffn_up.weight" placed first replaced
+# the real one, and a second head_count the real one.
+fn test_gguf_duplicates(): i64 {
+    var no = _l3(0, 0, 0);
+    assert_nonnull(_dup_open(_l3("a", "b", "c"), 3, no, 0), "three names, all different: opens");
+    assert_eq(_dup_open(_l3("a", "a", "c"), 3, no, 0), 0, "a tensor name twice, adjacent: refused");
+    assert_eq(_dup_open(_l3("a", "b", "a"), 3, no, 0), 0, "a tensor name twice, apart: refused");
+    assert_eq(_dup_open(_l3("", "b", ""), 3, no, 0), 0, "the empty name twice: refused");
+    assert_eq(_dup_open(_l3("blk.0.ffn_up.weight", "x", "blk.0.ffn_up.weight"), 3, no, 0), 0,
+      "a name longer than one 8-byte word twice: refused");
+    assert_nonnull(_dup_open(_l3("blk.0.ffn_up.weight", "blk.0.ffn_up.weighs", "blk.1.ffn_up.weight"), 3, no, 0),
+      "names that differ in one byte, the last or the fifth: open");
+    assert_nonnull(_dup_open(_l3("abcdefgh", "abcdefg", "abcdefghi"), 3, no, 0), "names that are prefixes: open");
+    assert_nonnull(_dup_open(no, 0, _l3("k.a", "k.b", "k.c"), 3), "three keys, all different: opens");
+    assert_eq(_dup_open(no, 0, _l3("k.a", "k.b", "k.a"), 3), 0, "a metadata key twice: refused");
+    assert_nonnull(_dup_open(_l3("k.a", "x", "y"), 1, _l3("k.a", "k.b", "k.c"), 3),
+      "a key and a tensor may share a name");
+    # the reader's cap of 65,536 names, all of one length and one 8-byte prefix
+    var n = 65536;
+    var big = alloc(n * 8);
+    var i = 0;
+    while (i < n) {
+        var nm = alloc(16);
+        memcpy(nm, "tensor.000000", 14);
+        var q = (i * 40503) % n;                     # 40503 is odd: a permutation, so not sorted
+        var j = 12;
+        while (j > 6) { store8(nm + j, 48 + q % 10); q = q / 10; j = j - 1; }
+        store64(big + i * 8, nm);
+        i = i + 1;
+    }
+    assert_nonnull(_dup_open(big, n, no, 0), "65,536 different names open");
+    store64(big + (n - 1) * 8, load64(big));
+    assert_eq(_dup_open(big, n, no, 0), 0, "65,536 names, the last one the first again: refused");
+    return 0;
+}
+
 fn main(): i64 {
     alloc_init();
     test_weight_drift();
@@ -548,6 +630,8 @@ fn main(): i64 {
     test_gguf_qkv_shape();
     test_gguf_dims_wrap();
     test_gguf_kv_width();
+    test_gguf_nested_array();
+    test_gguf_duplicates();
     return assert_summary();
 }
 

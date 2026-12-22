@@ -1026,6 +1026,116 @@ fn test_llama_q4_rows(): i64 {
     return 0;
 }
 
+# The last conversion returned rc: 1 when it failed for `why`, about `what`.
+fn _ll_why_one(rc, why, what): i64 {
+    if (rc != 0 - 1 || _cv_why == 0 || _cv_what == 0) { return 0; }
+    if (streq(_cv_why, why) != 1) { return 0; }
+    return streq(_cv_what, what);
+}
+# The llama files in `dir`, damaged one way at a time and converted: each is refused for its
+# own reason, with the tensor's name.
+fn _ll_why_all(dir, cfgtext, sk): i64 {
+    var cap = 1 << 20;
+    var st = alloc(cap);
+    var gg = alloc(cap);
+    var n = file_read_all(_lp(dir, "model.safetensors"), st, cap);
+    var gn = file_read_all(_lp(dir, "model.gguf"), gg, cap);
+    var d = "/tmp/anuk_llama_cv_w";
+    sys_mkdir(d, 448);
+    file_write_all(_lp(d, "config.json"), cfgtext, strlen(cfgtext));
+    var sp = _lp(d, "model.safetensors");
+    var gp = _lp(d, "model.gguf");
+    var o = _lp(d, "o.tula");
+    var cfg = alloc(anuk_llama_cfg_bytes());
+    var up = "model.layers.1.mlp.up_proj.weight";
+    var upz = "model.layers.1.mlp.up_proj.weighz";
+
+    assert_gt(_patch_text(st, n, "{", up, upz), 0, "safetensors: the tensor is there");
+    file_write_all(sp, st, n);
+    assert_eq(_ll_why_one(anuk_convert_llama_st(sp, o, sk), "a tensor is missing", up), 1, "safetensors: missing");
+    _patch_text(st, n, "{", upz, up);
+    assert_gt(_patch_text(st, n, up, "[12,8]", "[8,12]"), 0, "safetensors: its shape is there");
+    file_write_all(sp, st, n);
+    assert_eq(_ll_why_one(anuk_convert_llama_st(sp, o, sk), "a tensor is misshapen", up), 1, "safetensors: misshapen");
+    _patch_text(st, n, up, "[8,12]", "[12,8]");
+    assert_gt(_patch_text(st, n, up, "\"F64\"", "\"I64\""), 0, "safetensors: its dtype is there");
+    file_write_all(sp, st, n);
+    assert_eq(_ll_why_one(anuk_convert_llama_st(sp, o, sk), "a tensor's dtype is not F64, F32, F16 or BF16", up), 1,
+      "safetensors: a dtype convert does not read");
+    _patch_text(st, n, up, "\"I64\"", "\"F64\"");
+
+    # two layers held, one declared. Through 1.10.2 the second was dropped without a word.
+    file_write_all(sp, st, n);
+    assert_nonnull(anuk_llama_import(sp, 4, cfg), "safetensors: whole again, it imports");
+    var one = alloc(strlen(cfgtext) + 1);
+    memcpy(one, cfgtext, strlen(cfgtext) + 1);
+    assert_gt(_patch_text(one, strlen(cfgtext), "{", "\"num_hidden_layers\": 2", "\"num_hidden_layers\": 1"), 0,
+      "config.json: the layer count is there");
+    file_write_all(_lp(d, "config.json"), one, strlen(one));
+    assert_eq(_ll_why_one(anuk_convert_llama_st(sp, o, sk), "a tensor is past the config's num_hidden_layers",
+        "model.layers.1.input_layernorm.weight"), 1, "safetensors: a layer past the declared count");
+    assert_eq(anuk_llama_import(sp, 4, cfg), 0, "safetensors: and the import refuses it");
+
+    var gu = "blk.1.ffn_up.weight";
+    assert_gt(_patch_text(gg, gn, "GGUF", gu, "blk.1.ffn_up.weighz"), 0, "GGUF: the tensor is there");
+    file_write_all(gp, gg, gn);
+    assert_eq(_ll_why_one(anuk_convert_llama_gg(gp, o, sk), "a tensor is missing", gu), 1, "GGUF: missing");
+    _patch_text(gg, gn, "GGUF", "blk.1.ffn_up.weighz", gu);
+    assert_eq(_patch_gg_swap(gg, gn, gu), 0, "GGUF: its dims are there");
+    file_write_all(gp, gg, gn);
+    assert_eq(_ll_why_one(anuk_convert_llama_gg(gp, o, sk), "a tensor is misshapen", gu), 1, "GGUF: misshapen");
+    _patch_gg_swap(gg, gn, gu);
+    var ty = _patch_text(gg, gn, "GGUF", gu, gu) + strlen(gu) + 4 + 16;
+    var was = load32(gg + ty);
+    store32(gg + ty, 30);                            # BF16
+    file_write_all(gp, gg, gn);
+    assert_eq(_ll_why_one(anuk_convert_llama_gg(gp, o, sk), "a tensor's ggml type is not one this reads", gu), 1,
+      "GGUF: a type the reader lacks");
+    store32(gg + ty, was);
+
+    file_write_all(gp, gg, gn);
+    assert_nonnull(anuk_llama_gg_import(gp, 4, cfg), "GGUF: whole again, it imports");
+    var bc = _patch_text(gg, gn, "GGUF", "llama.block_count", "llama.block_count") + 17 + 4;
+    assert_eq(load32(gg + bc), 2, "GGUF: the block count is there");
+    store32(gg + bc, 1);
+    file_write_all(gp, gg, gn);
+    assert_eq(_ll_why_one(anuk_convert_llama_gg(gp, o, sk), "a tensor is past the file's block count",
+        "blk.1.attn_norm.weight"), 1, "GGUF: a block past the declared count");
+    assert_eq(anuk_llama_gg_import(gp, 4, cfg), 0, "GGUF: and the import refuses it");
+    return 0;
+}
+# The converted llama file `path`, rebuilt with cfg's layer count nl, signed, and loaded.
+# Returns 1 if it loaded, else 0.
+fn _ll_recount_load(path, nl, sk, pk): i64 {
+    var r = tula_read_file(path);
+    var b = tula_builder_new();
+    var i = 0;
+    while (i < tula_count(r)) {
+        var e = tula_entry(r, i);
+        var nm = tula_entry_full_name(r, e);
+        var d = tula_entry_data(r, e);
+        if (streq(nm, "cfg") == 1) {
+            d = t_alloc(8);
+            memcpy(d, tula_entry_data(r, e), 64);
+            store64(d + 5 * 8, f64_from(nl));
+        }
+        var nd = tula_entry_ndim(e);
+        var dims = t_alloc(nd);
+        var k = 0;
+        while (k < nd) { store64(dims + k * 8, tula_entry_dim(e, k)); k = k + 1; }
+        if (e != _tula_names_entry(r)) {
+            tula_builder_add_checked(b, nm, tula_entry_dtype(e), dims, nd, d, tula_entry_data_len(e));
+        }
+        i = i + 1;
+    }
+    tula_builder_set_meta(b, "anukulana.kind", "model");
+    tula_builder_set_meta(b, "anukulana.layout", "hf-llama");
+    tula_builder_write_file_signed(b, "/tmp/anuk_llama_cv_g/recount.tula", sk);
+    if (anuk_llama_tula_import("/tmp/anuk_llama_cv_g/recount.tula", pk, 0, alloc(anuk_llama_cfg_bytes())) == 0) {
+        return 0;
+    }
+    return 1;
+}
 fn test_llama_tula(): i64 {
     var a = _c3(_c2("{\"model_type\": \"llama\", \"hidden_act\": \"silu\", \"vocab_size\": 11, ",
         "\"hidden_size\": 8, \"num_attention_heads\": 2, \"num_key_value_heads\": 1, "),
@@ -1070,6 +1180,29 @@ fn test_llama_tula(): i64 {
     assert_eq(anuk_convert_safetensors(gsrc, 2, "/tmp/anuk_llama_cv_g/g.tula", sk), 0, "a GPT-2 file converts");
     assert_eq(anuk_llama_tula_import("/tmp/anuk_llama_cv_g/g.tula", pk, 0, alloc(anuk_llama_cfg_bytes())), 0,
       "the llama loader refuses an hf-gpt2 file");
+    # the llama converters' reasons, and an output that names the source
+    var ol = "/tmp/anuk_llama_cv_g/l.tula";
+    var ls = "/tmp/anuk_llama_cv_a/model.safetensors";
+    var lg = "/tmp/anuk_llama_cv_a/model.gguf";
+    assert_eq(anuk_convert_llama_st(gsrc, ol, sk), 0 - 1, "a source with no llama config.json fails");
+    assert_eq(streq(_cv_why, "the config.json beside the source is missing or refused"), 1, "and says so");
+    assert_eq(anuk_convert_llama_gg(gsrc, ol, sk), 0 - 1, "a safetensors file at the GGUF door fails");
+    assert_eq(streq(_cv_why, "not a readable, well-formed GGUF file"), 1, "and says so");
+    assert_eq(anuk_convert_llama_st(ls, "/tmp/anuk_llama_cv_g/none/l.tula", sk), 0 - 1, "a failed write fails");
+    assert_eq(streq(_cv_why, "cannot write"), 1, "and says so");
+    assert_eq(anuk_convert_llama_st(ls, ls, sk), 0 - 1, "llama safetensors onto itself: refused");
+    assert_eq(streq(_cv_why, "the output is the source file"), 1, "and says why");
+    assert_eq(anuk_convert_llama_gg(lg, lg, sk), 0 - 1, "llama GGUF onto itself: refused");
+    assert_eq(streq(_cv_why, "the output is the source file"), 1, "and says why");
+    assert_eq(anuk_convert_llama_st(ls, "/tmp/anuk_llama_cv_a/config.json", sk), 0 - 1,
+      "llama safetensors onto its config.json: refused");
+    assert_eq(streq(_cv_why, "the output is the source's config.json"), 1, "and says why");
+    _ll_why_all("/tmp/anuk_llama_cv_a", a, sk);
+    assert_eq(anuk_convert_llama_st(ls, ol, sk), 0, "the llama file converts");
+    assert_eq(_ll_recount_load(ol, 2, sk, pk), 1, "rebuilt with its own layer count it loads");
+    assert_eq(_ll_recount_load(ol, 1, sk, pk), 0, "one layer declared over two is refused");
+    assert_nonnull(st_open_mmap(ls), "the llama safetensors still opens");
+    assert_nonnull(gg_open_mmap(lg), "the llama GGUF still opens");
     assert_gt(_llama_bad_ext("/tmp/anuk_llama_cv_g/bad.tula", sk), 0, "a hand-built hf-llama file writes");
     assert_eq(anuk_llama_tula_import("/tmp/anuk_llama_cv_g/bad.tula", pk, 0, alloc(anuk_llama_cfg_bytes())), 0,
       "a cfg.ext with QK-norm is refused");

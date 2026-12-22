@@ -340,6 +340,58 @@ fn test_fuzz_gguf(): i64 {
     return 0;
 }
 
+# The duplicate-name check against a plain n * n comparison: 20k rounds of 0 to 12 names, each
+# 0 to 18 bytes over a two-letter alphabet, so repeats, shared prefixes and near misses are
+# all common. Each name sits flush against an unmapped page, so a read past its end faults.
+fn test_fuzz_dup_names(): i64 {
+    var ends = alloc(12 * 8);
+    var i = 0;
+    while (i < 12) { store64(ends + i * 8, _fz_guard_end(64)); i = i + 1; }
+    var recs = alloc(12 * 32);
+    _fz_seed(20261222);
+    var bad = 0;
+    var dups = 0;
+    var round = 0;
+    while (round < 20000) {
+        var n = _fz_next() % 13;
+        var stem = _fz_next() % 17;                  # a shared run of 'a', to get past 8 bytes
+        i = 0;
+        while (i < n) {
+            var len = stem + _fz_next() % 3;
+            var p = load64(ends + i * 8) - len;
+            var j = 0;
+            while (j < len) {
+                store8(p + j, 97);
+                if (j >= stem || _fz_next() % 16 == 0) { store8(p + j, 97 + _fz_next() % 2); }
+                j = j + 1;
+            }
+            store64(recs + i * 32, p);
+            store64(recs + i * 32 + 8, len);
+            i = i + 1;
+        }
+        var want = 0;
+        i = 0;
+        while (i < n) {
+            var k = 0;
+            while (k < i) {
+                var li = load64(recs + i * 32 + 8);
+                if (load64(recs + k * 32 + 8) == li) {
+                    if (memeq(load64(recs + i * 32), load64(recs + k * 32), li) == 1) { want = 1; }
+                }
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        if (_gg_dup_name(recs, 32, n) != want) { bad = bad + 1; }
+        dups = dups + want;
+        round = round + 1;
+    }
+    assert_eq(bad, 0, "duplicate names: every round agrees with the n * n comparison");
+    assert_gt(dups, 4000, "duplicate names: many rounds hold one");
+    assert_gt(round - dups, 4000, "duplicate names: and many hold none");
+    return 0;
+}
+
 # ---- 1.6.0: GGUF block types ------------------------------------------------------
 # A valid GGUF with one 2-block vector of each of five block types: the legacy ones
 # (Q4_0, Q4_1, Q5_0, Q5_1, Q8_0: ne0 = 64) or, with k = 1 (1.6.1), the K-quants
@@ -571,6 +623,7 @@ fn main(): i64 {
     test_fuzz_safetensors();
     test_fuzz_oracle_fixture();
     test_fuzz_gguf();
+    test_fuzz_dup_names();
     test_fuzz_gguf_quant();
     test_fuzz_gguf_kquant();
     test_fuzz_llama_config();

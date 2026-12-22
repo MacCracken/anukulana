@@ -29,7 +29,10 @@ their defenses:
    tensors/KVs, 2^30 per dim, 2^29 elems — the element count checked at every
    multiply since 1.2.2, when four in-cap dims could wrap to 4), every KV read
    at its own width (1.2.2: a u16 was read with a 4-byte load), allocations
-   sized from foreign data null-checked. F32/F16 payloads, *(1.6.0)* the legacy
+   sized from foreign data null-checked. *(1.10.3)* An array of arrays is refused (through
+   1.10.2 each level recursed, and 60,000 of them overflowed the stack), and so are two tensors or
+   two metadata keys of one name (the first used to win); ggml refuses both. A file holding more blocks
+   than it declares is refused in every format (the rest used to be dropped). F32/F16 payloads, *(1.6.0)* the legacy
    block types Q4_0/Q4_1/Q5_0/Q5_1/Q8_0 and *(1.6.1)* the K-quants Q2_K–Q6_K are
    consumed; every other GGML type id rejects cleanly. A block tensor's `ne0` must be whole blocks
    and its payload exactly blocks × block bytes, checked before any read, and a

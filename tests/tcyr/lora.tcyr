@@ -172,6 +172,130 @@ fn test_lora(): i64 {
 # copy of the 1.2.1 demo loop (lora_demo.cyr / qlora_demo.cyr / tula_demo.cyr each
 # held this): same seed, same features and base logits, 120 Adam steps. A, B, the
 # step-0 and final losses, and the final logits must agree bit for bit.
+# lora_adam and lora_xent_bwd as they were through 1.10.2: one element at a time.
+fn _ref_adam(P, dP, m, v, n, lr, step): i64 {
+    var b1 = f64_div(f64_from(9), f64_from(10));
+    var b2 = f64_div(f64_from(999), f64_from(1000));
+    var one = f64_from(1);
+    var eps = f64_div(one, f64_from(100000000));
+    var c1 = f64_sub(one, f64_pow(b1, f64_from(step)));
+    var c2 = f64_sub(one, f64_pow(b2, f64_from(step)));
+    var i = 0;
+    while (i < n) {
+        var g = load64(dP + i * 8);
+        var mi = f64_add(f64_mul(b1, load64(m + i * 8)), f64_mul(f64_sub(one, b1), g));
+        var vi = f64_add(f64_mul(b2, load64(v + i * 8)), f64_mul(f64_sub(one, b2), f64_mul(g, g)));
+        store64(m + i * 8, mi);
+        store64(v + i * 8, vi);
+        var mh = f64_div(mi, c1);
+        var vh = f64_div(vi, c2);
+        var upd = f64_div(mh, f64_add(f64_sqrt(vh), eps));
+        store64(P + i * 8, f64_sub(load64(P + i * 8), f64_mul(lr, upd)));
+        i = i + 1;
+    }
+    return 0;
+}
+fn _ref_xent_bwd(probs, targets, dlogits, M, V): i64 {
+    var inv = f64_div(f64_from(1), f64_from(M));
+    var m = 0;
+    while (m < M) {
+        var tgt = load64(targets + m * 8);
+        var v = 0;
+        while (v < V) {
+            var g = load64(probs + (m * V + v) * 8);
+            if (v == tgt) { g = f64_sub(g, f64_from(1)); }
+            store64(dlogits + (m * V + v) * 8, f64_mul(g, inv));
+            v = v + 1;
+        }
+        m = m + 1;
+    }
+    return 0;
+}
+
+# An f64 of any kind: raw random bits (every exponent, so overflow and underflow inside a
+# step), an ordinary value, or a special one: 0, -0, both infinities, a NaN of either sign
+# with a payload, the smallest denormal, the largest finite value.
+var _any_s = 0;
+fn _any_next(): i64 { _any_s = _any_s * 6364136223846793005 + 1442695040888963407; return _any_s >> 11; }
+fn _any_f64(): i64 {
+    var k = _any_next() % 4;
+    if (k == 0) { return (_any_next() << 32) ^ _any_next(); }
+    if (k == 1) {
+        var w = _any_next() % 8;
+        if (w == 0) { return 0; }
+        if (w == 1) { return 1 << 63; }
+        if (w == 2) { return 0x7FF0000000000000; }
+        if (w == 3) { return 0x7FF0000000000000 | (1 << 63); }
+        if (w == 4) { return 0x7FF8000000000000 | (_any_next() % 4096); }
+        if (w == 5) { return 0x7FF8000000000000 | (1 << 63) | (_any_next() % 4096); }
+        if (w == 6) { return 1; }
+        return 0x7FEFFFFFFFFFFFFF;
+    }
+    return f64_div(f64_from(_any_next() % 2000001 - 1000000), f64_from(1000003));
+}
+fn _any_fill(p, n): i64 { var i = 0; while (i < n) { store64(p + i * 8, _any_f64()); i = i + 1; } return 0; }
+fn _bits_diff(a, b, n): i64 {
+    var d = 0;
+    var i = 0;
+    while (i < n) { if (load64(a + i * 8) != load64(b + i * 8)) { d = d + 1; } i = i + 1; }
+    return d;
+}
+
+# The packed optimizer step and loss gradient against those copies, bit for bit: every length
+# around a register and a block, 5 steps each from any starting bits, with one word past each
+# array that must not change.
+fn test_packed_steps_match_scalar(): i64 {
+    _any_s = 20261222;
+    var ns = alloc(16 * 8);
+    store64(ns, 0); store64(ns + 8, 1); store64(ns + 16, 2); store64(ns + 24, 3); store64(ns + 32, 5);
+    store64(ns + 40, 127); store64(ns + 48, 128); store64(ns + 56, 129); store64(ns + 64, 255);
+    store64(ns + 72, 256); store64(ns + 80, 257); store64(ns + 88, 1000);
+    var bad = 0;
+    var t = 0;
+    while (t < 12 * 20) {
+        var n = load64(ns + (t % 12) * 8);
+        var a = t_alloc((n + 1) * 4);                # P, m, v, g, one spare word after each
+        var b = t_alloc((n + 1) * 4);
+        _any_fill(a, (n + 1) * 4);
+        t_copy(b, a, (n + 1) * 4);
+        var w = (n + 1) * 8;
+        var lr = f64_div(f64_from(1 + t % 7), f64_from(100));
+        var st = 1;
+        while (st <= 5) {
+            var at = st * (1 + t * t);               # step 1 up to about 280,000
+            lora_adam(a, a + 3 * w, a + w, a + 2 * w, n, lr, at);
+            _ref_adam(b, b + 3 * w, b + w, b + 2 * w, n, lr, at);
+            st = st + 1;
+        }
+        bad = bad + _bits_diff(a, b, (n + 1) * 4);
+        t = t + 1;
+    }
+    assert_eq(bad, 0, "lora_adam: every bit of P, m, v and the gradient as the scalar step leaves them");
+    bad = 0;
+    t = 0;
+    while (t < 200) {
+        var V = 1 + t % 21;
+        var M = 1 + t % 4;
+        var p = t_alloc(M * V + 1);
+        _any_fill(p, M * V + 1);
+        var tg = alloc(M * 8);
+        var j = 0;
+        while (j < M) { store64(tg + j * 8, _any_next() % (V + 2) - 1); j = j + 1; }   # -1 and V too
+        var x = t_alloc(M * V + 1);
+        var y = t_alloc(M * V + 1);
+        _any_fill(x, M * V + 1);
+        t_copy(y, x, M * V + 1);
+        lora_xent_bwd(p, tg, x, M, V);
+        _ref_xent_bwd(p, tg, y, M, V);
+        bad = bad + _bits_diff(x, y, M * V + 1);
+        lora_xent_bwd(p, tg, p, M, V);               # in place: the output over probs
+        bad = bad + _bits_diff(p, y, M * V);
+        t = t + 1;
+    }
+    assert_eq(bad, 0, "lora_xent_bwd: every bit as the scalar loop, in place and out of range targets too");
+    return 0;
+}
+
 fn _ref_train(f, base_logits, targets, T, C, V, steps, A_out, B_out, loss_out): i64 {
     var r = 8;
     var s = f64_from(2);
@@ -200,12 +324,12 @@ fn _ref_train(f, base_logits, targets, T, C, V, steps, A_out, B_out, loss_out): 
         lora_fwd(f, A, B, u, t, y, T, C, r, V, s);
         loss = lora_xent_loss(y, probs, targets, T, V);
         if (step == 0) { loss0 = loss; }
-        lora_xent_bwd(probs, targets, dy, T, V);
+        _ref_xent_bwd(probs, targets, dy, T, V);
         t_zero(dA, C * r);
         t_zero(dB, r * V);
         lora_bwd(f, u, A, B, dy, dA, dB, dys, du, dxs, T, C, r, V, s);
-        lora_adam(A, dA, mA, vA, C * r, lr, step + 1);
-        lora_adam(B, dB, mB, vB, r * V, lr, step + 1);
+        _ref_adam(A, dA, mA, vA, C * r, lr, step + 1);
+        _ref_adam(B, dB, mB, vB, r * V, lr, step + 1);
         step = step + 1;
     }
     t_copy(y, base_logits, T * V);
@@ -251,6 +375,7 @@ fn test_head_adapter_matches_1_2_1(): i64 {
 fn main(): i64 {
     alloc_init();
     test_lora();
+    test_packed_steps_match_scalar();
     test_head_adapter_matches_1_2_1();
     return assert_summary();
 }

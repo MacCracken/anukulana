@@ -5,7 +5,7 @@
 > **reference binary**: it consumes tula (format), rupantara (forward), rosnet (tensors) and
 > sigil (Ed25519), and does not reinvent them.
 >
-> **Where it stands (1.10.2, 2026-12-21).** The whole charter is built and gated on the real GPT-2
+> **Where it stands (1.10.3, 2026-12-22).** The whole charter is built and gated on the real GPT-2
 > checkpoint: import (safetensors and GGUF, bit-identical across both), run, match HF
 > (`gpt2-oracle`), adapt (LoRA, QLoRA/NF4) and persist (signed tula files). All seven commands were
 > re-proven at the current pin in 1.3.0, and 1.4.0 shipped the tula 1.2–1.6 surface (checked adds,
@@ -25,10 +25,10 @@
 > 3.14.6): every output unchanged, signed files 2.6–3.8× faster. 1.9.0 keeps Q4_0 and Q4_1 packed
 > in `convert` (tula's INT4 / UINT4): a Q4_0 GPT-2 is a 73.1 MB file, not 497.8 MB. 1.10.0 measures
 > quantization drift on real text (`qgguf --text`): a token flips almost only where the unquantized
-> model was already unsure. 1.10.2 moves onto rupantara 1.0.0, whose surface is frozen. The API froze
-> at 1.0.0.
+> model was already unsure. 1.10.2 moves onto rupantara 1.0.0, whose surface is frozen; 1.10.3
+> refuses hostile and mis-declared model files and speeds up head-adapter training. The API froze at 1.0.0.
 >
-> **What is next (after 1.10.2).** The cyrius pin is 6.7.24 and the dependency tags are sigil
+> **What is next (after 1.10.3).** The cyrius pin is 6.7.24 and the dependency tags are sigil
 > **3.14.10** (both since 1.10.1), tula **1.13.0** (since 1.8.3), rosnet 1.4.1,
 > rupantara **1.0.0** (since 1.10.2) and akshara **1.3.3** (since 1.8.2; `llama-text` needs it).
 > rupantara 0.7.x
@@ -41,8 +41,9 @@
 >    quantized GGUF, LoRA/QLoRA and persistence in 1.8.1 (1.8.e to 1.8.g), and text through
 >    SmolLM2's tokenizer (`llama-text`) in 1.8.2 (1.8.h). That closes the planned 1.8.x bites.
 >
-> anukulana's own 1.x.x work is unblocked too: the bit-identical `lora_adam` hoist and duplicate-name
-> detection in safetensors headers. The asks to other repos were filed in their
+> anukulana's own unblocked 1.x.x work shipped in 1.10.3 (duplicate names, the packed `lora_adam`,
+> `convert`'s reasons); what is left below waits on another repo, a consumer or a decision.
+> The asks to other repos were filed in their
 > `docs/development/issues/` on 2026-11-09 (Gates / relations).
 >
 > This file lists **remaining work only**. Shipped work is in the [CHANGELOG](../../CHANGELOG.md),
@@ -246,21 +247,11 @@ disagreements concentrated where the reference itself is unsure?
 
 ## 1.x.x — later (unscheduled, demand-gated)
 
-- **The head-adapter training step: about 30 ms, 24 s for 800 steps** (1.3.0 profile, T=8, C=768,
-  V=50257, r=8), so it is now most of `gpt2-lora` (26.6 s), `gpt2-qlora` and `gpt2-tula`. It is about
-  2.6× slower per step than at 1.0, from the toolchain and dependency moves, not anukulana code. The two
-  biggest pieces:
-  - `ru_softmax_fwd` over the 402k logits, 10.0 ms. 58 % of it is the cyrius `f64_exp` builtin (x87
-    on x86_64, 14.5 ns per call, re-measured 2026-11-09), not a ganita function, as this file said
-    before. Filed with rupantara
-    (`docs/development/issues/2026-11-09-anukulana-softmax-exp-cost.md`). A faster `exp` changes
-    bits, so it needs rupantara's parity decision first.
-  - `lora_adam` on B (402k params), 9.1 ms. This one is anukulana's. Bit-identical first: hoist the
-    per-element `1 − β` subtractions out of the loop. Dividing by the bias corrections through a
-    reciprocal would change bits, so it isn't allowed under the Discipline rule.
-
-  (NF4 quantization, the 1.0 hot spot at about 25 s, is now about 4.7 s in tula 1.6.1's codec: no
-  longer the bottleneck.)
+- **The head-adapter training step** (about 17.5 ms; T=8, C=768, V=50257, r=8). anukulana's own two loops are
+  packed, bit-identical. The rest is rosnet's and rupantara's: the matrix products, and `ru_softmax_fwd`
+  over the 402k logits, the largest piece at about 6.7 ms. About two thirds of that is the cyrius `f64_exp`
+  builtin (x87 on x86_64). A faster `exp` would change bits; rupantara keeps the builtin and holds the rest as a backlog
+  item gated on attn11 (`2026-11-09-anukulana-softmax-exp-cost.md`, resolved in its 0.6.2).
 - **Per-layer LoRA adapters** — consumes attn11's backward chain (see Standing decisions).
 - **A packed quantized forward** (dequantize inside the matmul). Needs quantized linears in rosnet;
   until then quantized weights widen at load.
@@ -272,8 +263,6 @@ disagreements concentrated where the reference itself is unsure?
   model. For example, `gpt2-load --sha256 <hex>` would accept the file on a caller-pinned SHA-256
   (about 1.6 s at sigil's SHA-NI speed) printed at convert time, instead of verifying the Ed25519
   signature every run. Today every load verifies.
-- **Duplicate tensor names in a safetensors header.** The first match wins today. Detecting duplicates
-  needs a hash index to stay linear on hostile headers.
 - **Pin CI's cyrius installer to the release** instead of `main`: an ecosystem-wide decision.
 - **Schedule `realweights.yml`.** It is manual today, because each uncached run fetches the 548 MB
   checkpoint. Adding a `schedule:` trigger (the workflow's header shows one) is the maintainer's call.

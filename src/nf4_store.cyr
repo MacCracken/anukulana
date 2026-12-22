@@ -129,6 +129,32 @@ fn _nfs_sniff(addr, size): i64 {
     return "unknown";
 }
 
+# 1 when both paths name one existing file (the same device and inode, so through links too).
+# st_dev and st_ino are the first two words of Linux's struct stat on both targets.
+fn _nfs_same_file(a, b): i64 {
+    var sa: i64[18];                                 # STAT_BUFSZ, 144 bytes
+    var sb: i64[18];
+    if (xstat(a, &sa) != 0) { return 0; }
+    if (xstat(b, &sb) != 0) { return 0; }
+    if (sa[0] == sb[0] && sa[1] == sb[1]) { return 1; }
+    return 0;
+}
+
+# 1 when both paths name one directory entry, whether or not it exists yet: the same last
+# component in the same directory. (A file is written by renaming over its name, so two names
+# that are links to one file are two outputs.)
+fn _nfs_same_entry(a, b): i64 {
+    var ba = a;
+    var bb = b;
+    var i = 0;
+    while (load8(a + i) != 0) { if (load8(a + i) == 47) { ba = a + i + 1; } i = i + 1; }
+    i = 0;
+    while (load8(b + i) != 0) { if (load8(b + i) == 47) { bb = b + i + 1; } i = i + 1; }
+    if (streq(ba, bb) == 0) { return 0; }
+    if (streq(a, b) == 1) { return 1; }
+    return _nfs_same_file(_cv_sibling(a, "."), _cv_sibling(b, "."));
+}
+
 # Record the file at `path` as <prefix>.name (its basename), <prefix>.bytes,
 # <prefix>.format and <prefix>.sha256. The file is mapped read-only and hashed
 # with sigil's SHA-256 (about 1.7 s for a 548 MB checkpoint). Returns 0 or -1.

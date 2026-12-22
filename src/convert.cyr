@@ -23,6 +23,79 @@
 # GPT-2 small takes ~27 s to verify (and ~54 s to sign at convert time). That cost
 # is sigil's to cut (roadmap, 1.x.x).
 
+# ---- why a conversion failed ---------------------------------------------------
+# The converters answer 0 or -1. The reason is kept here for the CLI: what went wrong, the
+# tensor or path it is about (0 when none), and the errno of a failed write (0 otherwise).
+var _cv_why = 0;
+var _cv_what = 0;
+var _cv_errno = 0;
+
+# Clear the reason, at the start of every conversion.
+fn _cv_begin(): i64 {
+    _cv_why = 0;
+    _cv_what = 0;
+    _cv_errno = 0;
+    return 0;
+}
+
+# Record a reason; returns -1, for `return _cv_fail(..)`. `what` is copied.
+fn _cv_fail(why, what): i64 {
+    _cv_begin();
+    _cv_why = why;
+    if (what != 0) { _cv_what = _cv_dup(what); }
+    return 0 - 1;
+}
+
+# Refuse an output that would replace what the conversion reads: the source, or the
+# config.json beside it. Returns 0, or -1 with the reason.
+fn _cv_guard_out(src_path, out_path): i64 {
+    if (_nfs_same_file(src_path, out_path) == 1) { return _cv_fail("the output is the source file", out_path); }
+    if (_nfs_same_file(_cv_sibling(src_path, "config.json"), out_path) == 1) {
+        return _cv_fail("the output is the source's config.json", out_path);
+    }
+    return 0;
+}
+
+# The reason a GGUF at src_path did not open: a tensor type this doesn't read, by the
+# tensor's name, or a malformed file. Returns -1.
+fn _cv_gg_unopened(src_path): i64 {
+    if (_gg_bad_type != 0) { return _cv_fail("a tensor's ggml type is not one this reads", _gg_bad_type); }
+    return _cv_fail("not a readable, well-formed GGUF file", src_path);
+}
+
+# The errnos a failed write is likely to meet, in words; 0 for the rest.
+fn _cv_errno_text(e): i64 {
+    if (e == 2) { return "no such file or directory"; }
+    if (e == 12) { return "out of memory"; }
+    if (e == 13) { return "permission denied"; }
+    if (e == 16) { return "busy"; }
+    if (e == 20) { return "not a directory"; }
+    if (e == 21) { return "is a directory"; }
+    if (e == 27) { return "file too large"; }
+    if (e == 28) { return "no space left on the device"; }
+    if (e == 30) { return "read-only file system"; }
+    if (e == 39) { return "directory not empty"; }
+    if (e == 122) { return "disk quota exceeded"; }
+    return 0;
+}
+
+# The last conversion's reason as one line: "convert: <why>[: <what>][ (<errno>)]".
+fn _cv_why_line(): i64 {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "convert: ");
+    if (_cv_why == 0) { str_builder_add_cstr(sb, "failed"); }
+    else { str_builder_add_cstr(sb, _cv_why); }
+    if (_cv_what != 0) { str_builder_add_cstr(sb, ": "); str_builder_add_cstr(sb, _cv_what); }
+    if (_cv_errno != 0) {
+        var t = _cv_errno_text(_cv_errno);
+        str_builder_add_cstr(sb, " (");
+        if (t != 0) { str_builder_add_cstr(sb, t); }
+        else { str_builder_add_cstr(sb, "error "); str_builder_add_int(sb, _cv_errno); }
+        str_builder_add_cstr(sb, ")");
+    }
+    return str_cstr(str_builder_build(sb));
+}
+
 # safetensors / GGUF dtype -> tula dtype; -1 when it has no tula float dtype
 fn _cv_dtype_st(dt): i64 {
     if (dt == ST_DT_F64) { return TULA_DT_F64; }
@@ -252,15 +325,18 @@ fn _cv_hf_config(src_path): i64 {
     return buf;
 }
 
-# n_head from the HF config.json text, or `fallback` when absent or unreadable.
-fn anuk_hf_n_head(text, fallback): i64 {
+# An integer field of the HF config.json text, or `fallback` when absent or unreadable.
+fn _hf_int(text, key, fallback): i64 {
     if (text == 0) { return fallback; }
     var root = bayan_json_v_parse_buf(text, strlen(text));
     if (root == 0) { return fallback; }
-    var v = bayan_json_v_obj_get_by_cstr(root, "n_head");
+    var v = bayan_json_v_obj_get_by_cstr(root, key);
     if (bayan_json_v_is_int(v) == 0) { return fallback; }
     return bayan_json_v_int(v);
 }
+
+# n_head from the HF config.json text, or `fallback` when absent or unreadable.
+fn anuk_hf_n_head(text, fallback): i64 { return _hf_int(text, "n_head", fallback); }
 
 # The tail both doors share: the "cfg" tensor, the metadata, and the signed,
 # streamed write. Returns 0 or -1.
@@ -282,7 +358,7 @@ fn _cv_finish_l(b, cfg, src_path, out_path, sk, layout): i64 {
     if (e == 0) { e = tula_builder_set_meta(b, "anukulana.layout", layout); }
     if (e == 0) { e = tula_builder_set_meta(b, "anukulana.config", _nfs_cfg_json(cfg)); }
     if (e == 0) { e = _nfs_file_meta(b, "anukulana.source", src_path); }
-    if (e != 0) { return 0 - 1; }
+    if (e != 0) { return _cv_fail("cannot record the config or the source's metadata", src_path); }
     var hf = _cv_hf_config(src_path);
     if (hf != 0) {
         # a config.json tula refuses as a value (not UTF-8, say) is left out, not fatal
@@ -290,13 +366,43 @@ fn _cv_finish_l(b, cfg, src_path, out_path, sk, layout): i64 {
             _anuk_eput("convert: config.json beside the source isn't valid metadata text; not recorded\n");
         }
     }
-    if (tula_builder_write_file_signed(b, out_path, sk) <= 0) { return 0 - 1; }
+    var wn = tula_builder_write_file_signed(b, out_path, sk);
+    if (wn <= 0) {
+        _cv_fail("cannot write", out_path);
+        _cv_errno = 0 - wn;
+        return 0 - 1;
+    }
     return 0;
 }
 
 # a builder sized for the GPT-2 tensor set plus cfg, the metadata and names tables
 # (1.6.1: room for a .scale sidecar beside every tensor)
 fn _cv_builder(cfg): i64 { return tula_builder_new_cap(3 * (4 + 12 * ru_cfg_nl(cfg)) + 4); }
+
+# Why anuk_gpt2_infer_cfg refused the reader r: an embedding or a block's ln_1.weight that is
+# missing, by name, or the rest. Returns -1.
+fn _cv_gpt2_refused(r, src_path): i64 {
+    if (st_find(r, "wte.weight") == 0) { return _cv_fail("a tensor is missing", "wte.weight"); }
+    if (st_find(r, "wpe.weight") == 0) { return _cv_fail("a tensor is missing", "wpe.weight"); }
+    var name = alloc(64);
+    var NL = 0;
+    _gpt2_name(name, 0, "ln_1.weight");
+    while (st_find(r, name) != 0) { NL = NL + 1; _gpt2_name(name, NL, "ln_1.weight"); }
+    if (_gs_past(_gsrc(GSRC_ST(), r), "h.", NL) != 0) { return _cv_fail("a tensor is missing", name); }
+    return _cv_fail("not a GPT-2 (the embeddings' shapes or the head count are refused)", src_path);
+}
+
+# Why a GGUF's config was refused: a tensor past its own block count (KV `key`), by name, or
+# `why`. Returns -1.
+fn _cv_gg_refused(r, key, why, src_path): i64 {
+    var fnd = alloc(8);
+    var NL = gg_kv_int(r, key, fnd);
+    if (load64(fnd) != 0 && NL >= 0) {
+        var past = _gs_past(_gsrc(GSRC_GG(), r), "blk.", NL);
+        if (past != 0) { return _cv_fail("a tensor is past the file's block count", past); }
+    }
+    return _cv_fail(why, src_path);
+}
 
 # ---- the safetensors door ------------------------------------------------------
 # Convert the HF GPT-2 safetensors at `src_path` (nh heads: safetensors doesn't
@@ -305,13 +411,20 @@ fn _cv_builder(cfg): i64 { return tula_builder_new_cap(3 * (4 + 12 * ru_cfg_nl(c
 # -1: the source doesn't open, a tensor is missing, not exactly HF GPT-2's shape or
 # not a float dtype, or the write fails.
 fn anuk_convert_safetensors(src_path, nh, out_path, sk): i64 {
+    _cv_begin();
+    if (_cv_guard_out(src_path, out_path) != 0) { return 0 - 1; }
     var r = st_open_mmap(src_path);
-    if (r == 0) { return 0 - 1; }
+    if (r == 0) { return _cv_fail("not a readable, well-formed safetensors file", src_path); }
     var cfg = alloc(64);
-    if (anuk_gpt2_infer_cfg(r, cfg, nh) != 0) { return 0 - 1; }
+    if (anuk_gpt2_infer_cfg(r, cfg, nh) != 0) {
+        return _cv_gpt2_refused(r, src_path);
+    }
+    if (_gpt2_layers_ok(src_path, ru_cfg_nl(cfg)) == 0) {
+        return _cv_fail("the file's blocks are not the n_layer of the config.json beside it", src_path);
+    }
     var src = _gsrc(GSRC_ST(), r);
     var b = _cv_builder(cfg);
-    if (b == 0) { return 0 - 1; }
+    if (b == 0) { return _cv_fail("too many layers for one tula file, or out of memory", src_path); }
     var name = alloc(64);
     var dims = alloc(16);
     var n = 4 + 12 * ru_cfg_nl(cfg);
@@ -319,15 +432,17 @@ fn anuk_convert_safetensors(src_path, nh, out_path, sk): i64 {
     while (i < n) {
         _gpt2_spec(cfg, i, name, dims);
         var e = st_find(r, name);
-        if (e == 0) { return 0 - 1; }
-        if (_gpt2_shape_ok(src, e, load64(dims), load64(dims + 8)) == 0) { return 0 - 1; }
+        if (e == 0) { return _cv_fail("a tensor is missing", name); }
+        if (_gpt2_shape_ok(src, e, load64(dims), load64(dims + 8)) == 0) {
+            return _cv_fail("a tensor is misshapen", name);
+        }
         var dt = _cv_dtype_st(st_entry_dtype(e));
-        if (dt < 0) { return 0 - 1; }
+        if (dt < 0) { return _cv_fail("a tensor's dtype is not F64, F32, F16 or BF16", name); }
         var nd = 1;
         var shp = _nfs_shp1(load64(dims));
         if (load64(dims + 8) != 0) { nd = 2; shp = _nfs_shp2(load64(dims), load64(dims + 8)); }
         if (tula_builder_add_checked(b, _cv_dup(name), dt, shp, nd, st_entry_data(r, e), st_entry_nbytes(e)) != 0) {
-            return 0 - 1;
+            return _cv_fail("the tula writer refused a tensor", name);
         }
         i = i + 1;
     }
@@ -392,14 +507,19 @@ fn _cv_transpose(src, dst, d0, d1, esz): i64 {
 # anukulana.source.quant and the packed ones as anukulana.packed. The full context is kept. Returns 0, or -1 as for
 # anuk_convert_safetensors.
 fn anuk_convert_gguf(src_path, out_path, sk): i64 {
+    _cv_begin();
+    if (_cv_guard_out(src_path, out_path) != 0) { return 0 - 1; }
     var r = gg_open_mmap(src_path);
-    if (r == 0) { return 0 - 1; }
+    if (r == 0) { return _cv_gg_unopened(src_path); }
     var pe = gg_find(r, "position_embd.weight");
-    if (pe == 0) { return 0 - 1; }
+    if (pe == 0) { return _cv_fail("a tensor is missing", "position_embd.weight"); }
     var cfg = alloc(64);
-    if (anuk_ggpt2_infer_cfg(r, cfg, gg_entry_dim(pe, 1)) != 0) { return 0 - 1; }
+    if (anuk_ggpt2_infer_cfg(r, cfg, gg_entry_dim(pe, 1)) != 0) {
+        return _cv_gg_refused(r, "gpt2.block_count",
+          "not a GPT-2 (the embeddings or the hyperparameters are refused)", src_path);
+    }
     var b = _cv_builder(cfg);
-    if (b == 0) { return 0 - 1; }
+    if (b == 0) { return _cv_fail("too many layers for one tula file, or out of memory", src_path); }
     var name = alloc(64);
     var gname = alloc(96);
     var dims = alloc(16);
@@ -418,9 +538,12 @@ fn anuk_convert_gguf(src_path, out_path, sk): i64 {
         var d0 = load64(dims);
         var d1 = load64(dims + 8);
         var e = gg_find(r, gname);
-        var dt = 0 - 1;
-        if (e != 0) { dt = _cv_dtype_gg(gg_entry_gtype(e)); }
-        if (e == 0 || dt < 0) { rc = 0 - 1; }
+        var dt = 0;
+        if (e == 0) { rc = _cv_fail("a tensor is missing", gname); }
+        else {
+            dt = _cv_dtype_gg(gg_entry_gtype(e));
+            if (dt < 0) { rc = _cv_fail("a tensor's ggml type is not one this reads", gname); }
+        }
         # ggml ne-order: ne0 is the innermost dim. HF [d0, d1] row-major is ne = [d1, d0]
         # for an embedding, and a transposed weight [in = d0, out = d1] is ne = [d0, d1].
         if (rc == 0) {
@@ -431,6 +554,7 @@ fn anuk_convert_gguf(src_path, out_path, sk): i64 {
             } else {
                 if (gg_entry_ndim(e) != 2 || gg_entry_dim(e, 0) != d1 || gg_entry_dim(e, 1) != d0) { rc = 0 - 1; }
             }
+            if (rc != 0) { _cv_fail("a tensor is misshapen", gname); }
         }
         if (rc == 0) {
             var esz = 4;
@@ -457,7 +581,7 @@ fn anuk_convert_gguf(src_path, out_path, sk): i64 {
                 var s4 = mmap_anon(snb);
                 var m4 = 0;
                 if (uns == 1) { m4 = mmap_anon(snb); }
-                if ((c4 == 0) || (s4 == 0) || ((uns == 1) && (m4 == 0))) { rc = 0 - 1; }
+                if ((c4 == 0) || (s4 == 0) || ((uns == 1) && (m4 == 0))) { rc = _cv_fail("out of memory", 0); }
                 else {
                     store64(bufs + nbufs * 16, c4); store64(bufs + nbufs * 16 + 8, nbytes);
                     store64(bufs + nbufs * 16 + 16, s4); store64(bufs + nbufs * 16 + 24, snb);
@@ -482,7 +606,7 @@ fn anuk_convert_gguf(src_path, out_path, sk): i64 {
                 snb = (nbytes / 32) * 2;
                 var cq = mmap_anon(nbytes);
                 var cs = mmap_anon(snb);
-                if (cq == 0 || cs == 0) { rc = 0 - 1; }
+                if (cq == 0 || cs == 0) { rc = _cv_fail("out of memory", 0); }
                 else {
                     store64(bufs + nbufs * 16, cq); store64(bufs + nbufs * 16 + 8, nbytes);
                     store64(bufs + nbufs * 16 + 16, cs); store64(bufs + nbufs * 16 + 24, snb);
@@ -496,17 +620,19 @@ fn anuk_convert_gguf(src_path, out_path, sk): i64 {
             } elif (gg_type_is_quant(gt) == 1) {
                 qmask = qmask | (1 << gt);
                 var q = mmap_anon(nbytes);
-                if (q == 0) { rc = 0 - 1; }
+                if (q == 0) { rc = _cv_fail("out of memory", 0); }
                 else {
                     store64(bufs + nbufs * 16, q);
                     store64(bufs + nbufs * 16 + 8, nbytes);
                     nbufs = nbufs + 1;
-                    if (_cv_gg_dequant(r, e, q, d0, d1, load64(tr), rowbuf) != 0) { rc = 0 - 1; }
+                    if (_cv_gg_dequant(r, e, q, d0, d1, load64(tr), rowbuf) != 0) {
+                        rc = _cv_fail("a tensor cannot be dequantized", gname);
+                    }
                     data = q;
                 }
             } elif (load64(tr) == 1) {
                 var t = mmap_anon(nbytes);
-                if (t == 0) { rc = 0 - 1; }
+                if (t == 0) { rc = _cv_fail("out of memory", 0); }
                 else {
                     _cv_transpose(data, t, d0, d1, esz);
                     store64(bufs + nbufs * 16, t);
@@ -519,22 +645,32 @@ fn anuk_convert_gguf(src_path, out_path, sk): i64 {
                 var nd = 1;
                 var shp = _nfs_shp1(d0);
                 if (d1 != 0) { nd = 2; shp = _nfs_shp2(d0, d1); }
-                if (tula_builder_add_checked(b, _cv_dup(name), dt, shp, nd, data, nbytes) != 0) { rc = 0 - 1; }
+                if (tula_builder_add_checked(b, _cv_dup(name), dt, shp, nd, data, nbytes) != 0) {
+                    rc = _cv_fail("the tula writer refused a tensor", name);
+                }
                 if (rc == 0 && sname != 0) {
-                    if (tula_builder_add_checked(b, sname, TULA_DT_F16, sshp, nd, sdata, snb) != 0) { rc = 0 - 1; }
+                    if (tula_builder_add_checked(b, sname, TULA_DT_F16, sshp, nd, sdata, snb) != 0) {
+                        rc = _cv_fail("the tula writer refused a tensor", sname);
+                    }
                 }
                 if (rc == 0 && mname != 0) {
-                    if (tula_builder_add_checked(b, mname, TULA_DT_F16, sshp, nd, mdata, snb) != 0) { rc = 0 - 1; }
+                    if (tula_builder_add_checked(b, mname, TULA_DT_F16, sshp, nd, mdata, snb) != 0) {
+                        rc = _cv_fail("the tula writer refused a tensor", mname);
+                    }
                 }
             }
         }
         i = i + 1;
     }
     if (rc == 0 && qmask != 0) {
-        if (tula_builder_set_meta(b, "anukulana.source.quant", _cv_quant_list(qmask)) != 0) { rc = 0 - 1; }
+        if (tula_builder_set_meta(b, "anukulana.source.quant", _cv_quant_list(qmask)) != 0) {
+            rc = _cv_fail("the tula writer refused a metadata key", "anukulana.source.quant");
+        }
     }
     if (rc == 0 && pmask != 0) {
-        if (tula_builder_set_meta(b, "anukulana.packed", _cv_quant_list(pmask)) != 0) { rc = 0 - 1; }
+        if (tula_builder_set_meta(b, "anukulana.packed", _cv_quant_list(pmask)) != 0) {
+            rc = _cv_fail("the tula writer refused a metadata key", "anukulana.packed");
+        }
     }
     if (rc == 0) { rc = _cv_finish(b, cfg, src_path, out_path, sk); }
     var k = 0;
@@ -580,6 +716,10 @@ fn _cv_load(r, pk, T_run, cfg): i64 {
     # address is 0, and without the second K and V overlap (1.10.2).
     if ((ru_cfg_bias(cfg) != 1) || (ru_cfg_nkv(cfg) != ru_cfg_nh(cfg))) {
         _anuk_eput("tula-import: bad cfg (GPT-2 has attention biases and one K/V head per head)\n");
+        return 0;
+    }
+    if (_gs_past(_gsrc(GSRC_TULA(), r), "h.", ru_cfg_nl(cfg)) != 0) {
+        _anuk_eput("tula-import: cfg gives fewer layers than the file holds\n");
         return 0;
     }
     var np = ru_params_count(cfg);

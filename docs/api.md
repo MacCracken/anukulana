@@ -68,7 +68,13 @@ length through rupantara's `ru_model_fwd_n(_s)` (rupantara 0.6), so nothing is
 repacked per length, and its rows are bit-identical to a `T_run = n` import's
 `ru_model_fwd`. *(1.2.2)* Every tensor must have
 exactly HF GPT-2's shape (`wte` [V,C], `wpe` [≥T,C], `c_attn.weight` [C,3C], …),
-not just its element count; `anuk_gpt2_pack` returns -2 otherwise.
+not just its element count; `anuk_gpt2_pack` returns -2 otherwise. *(1.10.3)*
+`anuk_gpt2_infer_cfg` returns -1 for a file that lacks a block's `ln_1.weight`, the
+tensor it counts blocks by. The other doors refuse a file holding more blocks than it
+declares: `anuk_ggpt2_infer_cfg` and `anuk_llama_gg_cfg` by `block_count`,
+`anuk_llama_import` by `num_hidden_layers`, the converted-file loaders by `cfg`.
+`anuk_gpt2_import` also returns 0 when the `config.json` beside the file gives another
+`n_layer`.
 *(1.3.0)* `anuk_decode_check(cfg, params, tokens, Lb)` → the number of differing
 logits | a negative `RU_ERR_*` — the batch forward over `T` tokens into `Lb`
 (`T`×`V`), then the KV-cache decode token by token, compared bit for bit;
@@ -90,6 +96,8 @@ extent validation; wrap-safe bounds throughout; fuzz-gated in
 `gg_read_f64(r, e, dst)` (widens F32/F16; see 1.6.0 for the block types).
 *(1.2.2)* Element counts are checked at every multiply; KV integers are read at
 their own width and i8/i16/i32 sign-extended; `gg_entry_dim` is 0 past ndim.
+*(1.10.3)* Two tensors, or two metadata keys, of one name are refused, and so is an array
+of arrays, as ggml refuses them.
 *(1.3.0)* `gg_read_f64_range(r, e, start, n, dst)` → n | -1 (a flat element
 range, widened) · `GG_MAX_ELEMS()` (2^29, the element-count cap).
 *(1.6.0)* **llama.cpp's legacy block types** open and read: Q4_0, Q4_1, Q5_0, Q5_1
@@ -176,7 +184,10 @@ copied byte for byte; GGUF's `[out, in]` weights transposed back exactly, so bot
 doors give byte-identical tensors), the full context, a `"cfg"` F64 [8] tensor and
 metadata (`anukulana.kind = model`, `anukulana.layout = hf-gpt2`, `.config`,
 `.source.*`, and `hf.config` from a `config.json` beside the source). Same inputs →
-byte-identical files. -1 for a source the importer would refuse or a failed write.
+byte-identical files. -1 for a source the importer would refuse or a failed write, and
+*(1.10.3)* for an `out_path` that is the source file or the `config.json` beside it
+(nothing is written), or a safetensors source whose blocks are not the `n_layer` of that
+`config.json`.
 *(1.6.0)* A block-typed GGUF tensor is written as **F32 holding exactly ggml's
 dequantized values** (each is an f32), so the file loads to what importing the
 GGUF gives; the source's block types are recorded as `anukulana.source.quant`
@@ -286,7 +297,8 @@ exact F32, Q8_0 packed as INT8 + F16 `.scale` `[out, in / 32]`, and *(1.9.0)* Q4
 as INT4 / UINT4 with the same `.scale` and Q4_1's `.min`); `cfg` F64 [8] and `cfg.ext`
 F64 [16] (descriptor slots 8..23 by meaning).
 `anuk_convert_llama_st(src_path, out_path, sk)` / `anuk_convert_llama_gg(src_path, out_path,
-sk)` → 0 | -1: write the signed file from either door.
+sk)` → 0 | -1: write the signed file from either door (*(1.10.3)* never over its
+source or that source's `config.json`).
 `anuk_llama_tula_import(path, pk, T_run, cfg)` → params | 0 (with a message): verify, check
 the layout and the llama block (`cfg.ext`), pack. cfg: `anuk_llama_cfg_bytes()`.
 `anuk_hf_is_llama(text)` / `anuk_gg_is_llama(r)` → 1 | 0: `convert`'s choice of path.
