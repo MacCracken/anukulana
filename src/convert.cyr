@@ -19,9 +19,8 @@
 #     beside the source, its text as hf.config (tula ADR 0008's suggested key).
 #
 # Loading verifies the signature every time, as every anukulana loader does. Ed25519
-# hashes the whole file with sigil's SHA-512, about 18 MB/s today, so a ~500 MB
-# GPT-2 small takes ~27 s to verify (and ~54 s to sign at convert time). That cost
-# is sigil's to cut (roadmap, 1.x.x).
+# hashes the whole file with sigil's SHA-512: `gpt2-load` of a ~500 MB GPT-2 small
+# takes about 8 s with sigil 3.14.6 (docs/api.md).
 
 # ---- why a conversion failed ---------------------------------------------------
 # The converters answer 0 or -1. The reason is kept here for the CLI: what went wrong, the

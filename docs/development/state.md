@@ -1,9 +1,16 @@
 # anukulana — Current State
 
-> **Last refresh**: 2026-12-22 (1.10.3) | **Cadence**: every release.
+> **Last refresh**: 2026-12-30 (1.10.4) | **Cadence**: every release.
 > `CLAUDE.md` is preferences/process; this file is volatile state.
 
 ## Version
+
+**1.10.4 — 2026-12-30 (prompts in half the time).**
+- **What changed:** `anuk_greedy` feeds every prompt token but the last without computing its logits
+  (`ru_model_fwd_row_kv_s`). rupantara 1.1.0, rosnet 1.5.0, akshara 1.3.4.
+- **Speed:** 69 → 34 ms per prompt token for GPT-2 small, 69 → 44 ms for SmolLM2-135M.
+- **Same results:** 16 commands on the real checkpoints print what 1.10.3 prints.
+- **Suite:** **1,136** on x86_64, with `--bounds`, and under qemu-aarch64 (+7).
 
 **1.10.3 — 2026-12-22 (malformed files, safe outputs, a faster training step).**
 - **Refused now:** GGUF files with duplicate names or nested arrays, files of any format holding more
@@ -269,8 +276,8 @@ Suite **219** (1.2.2); lint/fmt/vet/doc clean. Every version since 0.1.0 is in t
 
 ## Toolchain
 
-Cyrius pin and dependency tags: see `cyrius.cyml` (1.10.2: cyrius 6.7.24 with sigil
-3.14.10 and rupantara 1.0.0; 1.2.2: cyrius 6.7.18 with sigil
+Cyrius pin and dependency tags: see `cyrius.cyml` (1.10.4: cyrius 6.7.24 with sigil
+3.14.10, rupantara 1.1.0 and rosnet 1.5.0; 1.2.2: cyrius 6.7.18 with sigil
 3.13.15, tula 1.6.1, rosnet 1.4.1, rupantara 0.5.3; tyche 1.2.2 transitively;
 1.5.1 moves rupantara to 0.6.1).
 Since 6.7.6 every build resolves the tags (git first); the `path = "../x"` lines
@@ -290,15 +297,15 @@ CHANGELOG.
 - **tula 1.13.0** (since 1.8.3; format v1 frozen) — anukulana **M1 DONE** (consumed); 1.2.2 uses
   its strict validator on every signed file it reads. Its INT4 (ADR 0011) and UINT4 (ADR 0015)
   answer anukulana's sidecar request; 1.9.0's packed 4-bit `convert` uses them.
-- **rupantara 1.0.0** (1.10.2; 0.7.1 from 1.7.0, 0.6.1 from 1.5.1, 0.5.3 through 1.5.0) (forward + KV-cache
+- **rupantara 1.1.0** (1.10.4; 1.0.0 from 1.10.2, 0.7.1 from 1.7.0, 0.6.1 from 1.5.1, 0.5.3 through 1.5.0) (forward + KV-cache
   decode, validated entries) — consumed by the import path; **M2 DONE** on it. 1.7.0 calls only
   its public layout names. 1.2.2
   decodes on its allocation-free `_s` entries, closing the cross-repo item its
   2026-11-09 audit filed. 1.5.1 imports at the full context (`T_run = 0`)
   and runs short windows on its variable-length `ru_model_fwd_n`, so nothing is
   repacked per run length.
-- **rosnet 1.4.1 / sigil 3.14.10** (sigil 3.14.6 from 1.8.3) — consumed (tensors / Ed25519 and SHA-512).
-- **akshara 1.3.3** — wired since 1.6.2 (its GPT-2 profile, `dist/akshara-gpt2.cyr`) for
+- **rosnet 1.5.0 / sigil 3.14.10** (sigil 3.14.6 from 1.8.3) — consumed (tensors / Ed25519 and SHA-512).
+- **akshara 1.3.4** — wired since 1.6.2 (its GPT-2 profile, `dist/akshara-gpt2.cyr`) for
   `gpt2-text`; 1.3.3 (since 1.8.2) adds SmolLM2's tokenizer for `llama-text`. The logits
   oracles still use integer token patterns.
 

@@ -1,10 +1,38 @@
 # Changelog
 
 All notable changes to `anukulana` are documented here. Format follows
-[Keep a Changelog](https://keepachangelog.com/); SemVer (pre-1.0 — surface still
-moving, no API freeze until v1.0).
+[Keep a Changelog](https://keepachangelog.com/); SemVer, with the API frozen since 1.0.0
+([`STABILITY.md`](STABILITY.md)).
 
 ## [Unreleased]
+
+## [1.10.4] - 2026-12-30
+
+`gpt2-text` and `llama-text` read a prompt in about half the time. Every output is the same, byte for
+byte.
+
+### Changed
+
+- **A prompt computes only the predictions that are read.** `anuk_greedy` fed each prompt token through a
+  full decode step, and used the last one's logits alone. It now feeds the others through rupantara
+  1.1.0's `ru_model_fwd_row_kv_s`, which fills the KV cache and stops. Time per prompt token, the median
+  of five runs in turn on the same machine (Ryzen 7 5800H, 2026-12-30):
+
+  | Model | Prompt | 1.10.3 | 1.10.4 | |
+  |---|---:|---:|---:|---:|
+  | GPT-2 small | 179 tokens | 69 ms | 34 ms | 2.0× |
+  | SmolLM2-135M | 174 tokens | 69 ms | 44 ms | 1.6× |
+
+  A generated token costs what it did.
+- **rupantara 1.0.0 → 1.1.0, rosnet 1.4.1 → 1.5.0, akshara 1.3.3 → 1.3.4.** None moves a bit. Building
+  against them needs cyrius 6.7.23 or later; the pin is 6.7.24.
+
+### Tests
+
+- `text.tcyr`: a prompt of one id, a prompt as long as the context, and a bad id as the last one of a
+  prompt (+7, 1,136 in all, on x86_64, with `--bounds` and on aarch64).
+- Sixteen commands on the real GPT-2 and SmolLM2 checkpoints print what 1.10.3 prints, apart from the
+  measured speed, and the text gates still match Hugging Face id for id.
 
 ## [1.10.3] - 2026-12-22
 

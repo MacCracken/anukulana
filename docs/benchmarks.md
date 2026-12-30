@@ -131,7 +131,7 @@ with this one.
   `gpt2-lora` on the same box, so 1.2.2's refactor didn't cause it; it came with the toolchain and
   dependency moves since 1.0. **Correction:** this file's 1.0 note said "800 Adam steps cost ~2 s"; its own
   table implies about 9 s (13.3 s total minus about 3.9 s of import and forward), so per step the loop is
-  about 2.6× slower than at 1.0, not 12×. The roadmap tracks it (1.x.x).
+  about 2.6× slower than at 1.0, not 12×. The roadmap tracks it ("The head-adapter training step", under "Waiting").
 - **Head-adapter training, re-measured 2026-12-22: about 17.5 ms per step, and `gpt2-lora` in 15.2–15.3 s.**
   1.10.2 takes 20.3–20.8 ms and 17.6–17.8 s. Both built with cyrius 6.7.24, run in turn on the same box when
   little else was running; per part, the best of 120 steps, four pairs of runs, the same weights bit for bit:
@@ -143,6 +143,10 @@ with this one.
   | `lora_xent_bwd` | 1.08–1.12 ms | 0.21–0.22 ms |
   | `lora_bwd`, with zeroing the gradients | 4.8–5.0 ms | 4.8–5.0 ms |
   | `lora_adam`, A and B | 4.6–4.7 ms | 2.4–2.5 ms |
+- **Reading a prompt, measured 2026-12-30: 34 ms per token for GPT-2 small (179 tokens) and 44 ms for
+  SmolLM2-135M (174 tokens).** 1.10.3 takes 69 ms for both. Medians of five runs of `gpt2-text` and
+  `llama-text --n 1` in turn, with the same text out. The prompt's logits were half of GPT-2's time and
+  are now computed once.
 - Artifact sizes: **63.8 MB** signed NF4 checkpoint (codes + INT8 scale codes +
   F64 superblock maxes + cfg) vs 548 MB foreign fp32 file vs 989 MB f64 in
   memory; adapter **3.3 MB** (A 768×8 + B 8×50257, f64).

@@ -193,18 +193,6 @@ brought. Removing the old names stays in the 2.0 backlog.
 
 ## After that
 
-### Skip the logits nobody reads when feeding a prompt
-
-`anuk_greedy` (`src/text.cyr`) feeds a prompt one token at a time through `ru_model_fwd_row_s`. Each step
-computes logits over the whole vocabulary, and only the last step's are used. At GPT-2-small's sizes the
-head is 54 to 56 % of the time (2026-12-22, busy machine). A prototype of the step below took a
-128-token prompt from 8.35 to 4.41 s with the same bits (2026-12-22, quiet machine).
-
-- **Needs:** rupantara's decode step without logits, the first item on its roadmap.
-- **Change:** call it for every prompt token but the last.
-- **Done when** `make text-gate` and `make llama-text` still match id for id, and a long prompt's time in
-  `docs/benchmarks.md` is about half.
-
 ### Measure quantization against text with a known right answer
 
 **Open question.** 1.10.0 compares a quantized model with the original over 80 GPT-2 and 120 SmolLM2
@@ -422,7 +410,7 @@ additive path. Nothing here is scheduled.
 - **Dependencies** (all released; tags in `cyrius.cyml`): tula · rupantara · rosnet · sigil ·
   akshara (its GPT-2 profile, for `gpt2-text` and `llama-text`) · stdlib bayan / math / ganita / unicode.
 - **Upstream gates on this plan:**
-  - rupantara: a decode step without logits, and a head dimension of its own;
+  - rupantara: a head dimension of its own;
   - tula: a sharded writer (only for sets of more than one shard);
   - ifran: shard manifests opened or refused, before sets become the normal form;
   - akshara: the MiniCPM5 and Qwen pre-tokenizer profiles;
@@ -435,13 +423,3 @@ additive path. Nothing here is scheduled.
   research-watch.
 - **Ecosystem:** gap #1's importer — the AGNOS planning docs `type3-weight-import.md` +
   `software-port-path.md`.
-
-## Small corrections to make
-
-- `CHANGELOG.md`, header: "pre-1.0 — surface still moving, no API freeze until v1.0". The API froze at
-  1.0.0.
-- `src/convert.cyr`, header comment: "about 18 MB/s today" and "the speed is sigil's to cut (roadmap,
-  1.x.x)". sigil 3.14.0 raised it: tula's `make bigfile-signed` verifies 2.36 GB at about 122 MB/s
-  (2026-12-22, quiet machine). The "~27 s to verify" and "~54 s to sign" beside it are old too.
-- `docs/benchmarks.md`: "The roadmap tracks it (1.x.x)" now means "The head-adapter training step" under
-  "Waiting".

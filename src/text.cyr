@@ -296,8 +296,13 @@ fn anuk_greedy(cfg, params, ids, n_prompt, n_new, eot, out, emit): i64 {
     var row = alloc(V * 8);
     var rc = RU_ERR_ARG();
     if ((scratch != 0) && (kv != 0) && (row != 0)) { rc = RU_OK(); }
+    # only the last prompt token's logits are read, so the others are fed without them
     var pos = 0;
-    while ((rc == RU_OK()) && (pos < n_prompt)) {
+    while ((rc == RU_OK()) && (pos < n_prompt - 1)) {
+        rc = ru_model_fwd_row_kv_s(cfg, params, load64(ids + pos * 8), pos, kv, scratch);
+        pos = pos + 1;
+    }
+    if (rc == RU_OK()) {
         rc = ru_model_fwd_row_s(cfg, params, load64(ids + pos * 8), pos, kv, row, scratch);
         pos = pos + 1;
     }

@@ -273,6 +273,10 @@ fn test_greedy(): i64 {
     var first = load64(a);
     assert_eq(anuk_greedy(cfg, params, ids, 3, 6, first, a, 0), 1, "stops after the eot id, and keeps it");
     assert_eq(load64(a), first, "the eot id is the one returned");
+    # a prompt of one id is its own last one: no step without logits comes before it
+    assert_eq(anuk_greedy(cfg, params, ids, 1, 6, 0 - 1, a, 0), 6, "six ids from a one-id prompt");
+    assert_eq(tg_recompute(cfg, params, ids, 1, 6, b), 6, "the recompute makes six");
+    assert_eq(memeq(a, b, 48), 1, "and they are the same");
     # the context: a 10-id prompt at T = 12 feeds positions 10 and 11, so 3 ids come out
     var i = 0;
     while (i < 10) { store64(ids + i * 8, (i * 37) % V); i = i + 1; }
@@ -285,6 +289,13 @@ fn test_greedy(): i64 {
     assert_eq(anuk_greedy(cfg, params, ids, 3, 0, 0 - 1, a, 0), 0, "zero new ids");
     store64(ids + 8, V);
     assert_eq(anuk_greedy(cfg, params, ids, 3, 2, 0 - 1, a, 0), RU_ERR_TOKEN(), "an id past the vocabulary");
+    assert_eq(anuk_greedy(cfg, params, ids, 2, 2, 0 - 1, a, 0), RU_ERR_TOKEN(), "and as the last prompt id");
+    # a context that a full-length prompt fills: one id comes out, and no step runs past it
+    i = 0;
+    while (i < T) { store64(ids + i * 8, (i * 37) % V); i = i + 1; }
+    assert_eq(anuk_greedy(cfg, params, ids, T, 5, 0 - 1, a, 0), 1, "a prompt as long as the context gives one id");
+    assert_eq(tg_recompute(cfg, params, ids, T, 1, b), 1, "the recompute makes one");
+    assert_eq(load64(a), load64(b), "and it is the same");
     return 0;
 }
 

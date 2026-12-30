@@ -223,7 +223,7 @@ GPT-2 small (~500 MB) takes about 8 s with sigil 3.14.6's SHA-512 (26 s with 3.1
 
 ### Text — `src/text.cyr` (added 1.6.2)
 Tokenizing is akshara's: anukulana consumes its pretrained-GPT-2 profile
-(`dist/akshara-gpt2.cyr`, akshara 1.3.3; its `gpt2_tok_*` calls).
+(`dist/akshara-gpt2.cyr`, akshara 1.3.4; its `gpt2_tok_*` calls).
 `anuk_vocab_load(vocab_path, merges_path)` → vocabulary size | -1 (vocab.json unreadable
 or over `ANUK_VOCAB_FILE_MAX()`, 64 MiB) | -2 (not a JSON object of string → integer) |
 -3 (ids not 0..n-1, each once) | -4 (merges.txt unreadable, or more lines than akshara
@@ -243,8 +243,8 @@ installed tokenizer as it was.
 scratch). *(1.8.2)* `anuk_text_encode_digits(text, len, out)`: the same through akshara's
 `gpt2_tok_encode_digits`, every numeric character a piece of its own first. `anuk_gpt2_tok_check()` → 0 | -1: the installed tokenizer gives GPT-2's known
 ids. `anuk_greedy(cfg, params, ids, n_prompt, n_new, eot, out, emit)` → ids generated |
-`RU_ERR_*` — feeds the prompt through `ru_model_fwd_row_s`, then takes the argmax of the
-last logits up to `n_new` times, stopping after `eot` (-1 for none) or when the next
+`RU_ERR_*` — feeds the prompt into the KV cache (*(1.10.4)* computing logits for its last id
+alone, `ru_model_fwd_row_kv_s` for the others), then takes the argmax of the last logits up to `n_new` times, stopping after `eot` (-1 for none) or when the next
 position would pass the context; `emit = 1` writes each id's bytes to stdout (not `eot`'s).
 Equal to recomputing the full forward at every step (`tests/tcyr/text.tcyr`).
 
